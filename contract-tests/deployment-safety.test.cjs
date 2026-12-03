@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-require-imports */
 const { expect } = require("chai");
+const { Wallet } = require("ethers");
 const {
   BSC_TESTNET_CHAIN_ID,
   BSC_TESTNET_NETWORK_NAME,
@@ -11,6 +12,24 @@ const {
   validateDeploymentEnvironment,
   validateOwnerAddress,
 } = require("../scripts/deployment-safety.cjs");
+const {
+  buildDeploymentRecord,
+  persistDeploymentRecord,
+} = require("../scripts/deployment-records.cjs");
+const { mkdtemp, readFile, readdir, rm } = require("node:fs/promises");
+const os = require("node:os");
+const path = require("node:path");
+
+const TEST_DEPLOYER_KEY = `0x${"0".repeat(63)}1`;
+const TEST_DEPLOYER_ADDRESS = new Wallet(TEST_DEPLOYER_KEY).address;
+
+function validDeploymentEnvironment(ownerAddress) {
+  return {
+    BSC_TESTNET_RPC_URL,
+    BSC_TESTNET_DEPLOYER_PRIVATE_KEY: TEST_DEPLOYER_KEY,
+    AGENTGUARD_VAULT_OWNER_ADDRESS: ownerAddress,
+  };
+}
 
 describe("BNB Testnet deployment safety", function () {
   it("accepts only the explicitly named BNB Testnet network", function () {
@@ -105,5 +124,68 @@ describe("BNB Testnet deployment safety", function () {
   it("rejects the zero owner address", function () {
     expect(() => validateOwnerAddress("0x0000000000000000000000000000000000000000"))
       .to.throw(/cannot be the zero address/);
+  });
+
+  it("rejects a vault owner matching the deployer regardless of address casing", function () {
+    expect(() =>
+      validateDeploymentEnvironment(
+        validDeploymentEnvironment(TEST_DEPLOYER_ADDRESS.toLowerCase()),
+      ),
+    ).to.throw(/must be different from the deployer address/);
+  });
+
+  it("accepts a distinct vault owner and derives the deployer from its private key", function () {
+    const environment = validateDeploymentEnvironment(
+      validDeploymentEnvironment("0x0000000000000000000000000000000000000002"),
+    );
+
+    expect(environment.expectedDeployerAddress).to.equal(TEST_DEPLOYER_ADDRESS);
+    expect(environment.ownerAddress).to.equal(
+      "0x0000000000000000000000000000000000000002",
+    );
+  });
+
+  it("persists separate records with only deployment-safe fields", async function () {
+    const directory = await mkdtemp(
+      path.join(os.tmpdir(), "agentguard-deployment-records-"),
+    );
+    try {
+      const record = buildDeploymentRecord({
+        timestamp: "2026-12-01T10:00:00.000Z",
+        network: BSC_TESTNET_NETWORK_NAME,
+        chainId: 97n,
+        stage: "deployment-submission",
+        transactionHash: `0x${"a".repeat(64)}`,
+        outcome: "UNKNOWN",
+        privateKey: "not-for-recording",
+        rpcUrl: "https://private.invalid",
+      });
+
+      const firstPath = await persistDeploymentRecord(
+        {
+          ...record,
+          privateKey: "not-for-recording",
+          rpcUrl: "https://private.invalid",
+        },
+        directory,
+      );
+      const secondPath = await persistDeploymentRecord(record, directory);
+      const savedRecord = await readFile(firstPath, "utf8");
+
+      expect(secondPath).not.to.equal(firstPath);
+      expect(await readdir(directory)).to.have.length(2);
+      expect(JSON.parse(savedRecord)).to.deep.equal({
+        timestamp: "2026-12-01T10:00:00.000Z",
+        network: BSC_TESTNET_NETWORK_NAME,
+        chainId: "97",
+        stage: "deployment-submission",
+        transactionHash: `0x${"a".repeat(64)}`,
+        outcome: "UNKNOWN",
+      });
+      expect(savedRecord).not.to.include("privateKey");
+      expect(savedRecord).not.to.include("private.invalid");
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
   });
 });

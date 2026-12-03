@@ -7,7 +7,7 @@ import {
   Shield,
   Wallet,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   useAccount,
   useConnect,
@@ -27,19 +27,30 @@ import {
 import {
   executeVaultTokenTransaction,
   getVaultTransactionErrorMessage,
+  inspectVaultTransactionReceipt,
+  isVaultTransactionWalletRejection,
   VaultTransactionRevertedError,
 } from "@/lib/vault-token-management";
 import { formatRawUnitsAsTokenAmount } from "@/lib/vault-token-config";
 import {
   createVaultRequestEpoch,
   createVaultSubmissionLock,
+  clearVaultPendingTransaction,
+  getVaultPendingTransactionStorageKey,
   getRemainingSessionSpendingCapacity,
   getVaultAgentExecutionRestriction,
   getVaultAgentWalletIdentityRestriction,
   isVaultAgentTransferPreviewCurrent,
+  isVaultAgentTransferSubmittable,
   normalizeVaultExecutionRecipientAddress,
   normalizeVaultExecutionTokenAddress,
   parseVaultAgentTransferAmount,
+  readVaultPendingTransaction,
+  reserveVaultPendingTransaction,
+  saveVaultPendingTransaction,
+  getVaultPendingIntentRecoveryRestriction,
+  type VaultPendingTransactionSession,
+  type VaultPendingTransactionClearTarget,
   type VaultAgentTransferPreview,
   type VaultAgentWalletIdentity,
 } from "@/lib/vault-agent-execution";
@@ -65,6 +76,8 @@ type TransactionState =
   | { kind: "refresh-warning"; hash: Hash; message: string }
   | { kind: "reverted"; hash: Hash; message: string }
   | { kind: "receipt-unknown"; hash: Hash; message: string }
+  | { kind: "submission-unknown"; message: string }
+  | { kind: "submission-recovered"; message: string }
   | { kind: "error"; message: string };
 
 export function ExecutionVaultAgentPanel() {
@@ -77,6 +90,15 @@ export function ExecutionVaultAgentPanel() {
   const [amountInput, setAmountInput] = useState("");
   const [pendingTransfer, setPendingTransfer] = useState<PendingTransfer>();
   const [unconfirmedHash, setUnconfirmedHash] = useState<Hash>();
+  const [pendingSubmissionIntent, setPendingSubmissionIntent] = useState(false);
+  const [loadedReceiptStorageKey, setLoadedReceiptStorageKey] =
+    useState<string>();
+  const [receiptStorageError, setReceiptStorageError] = useState<{
+    key: string;
+    message: string;
+  }>();
+  const [receiptPersistenceWarning, setReceiptPersistenceWarning] =
+    useState<string>();
   const [transaction, setTransaction] = useState<TransactionState>({
     kind: "idle",
   });
@@ -102,6 +124,9 @@ export function ExecutionVaultAgentPanel() {
     }
   }, [recipientAddressInput]);
   const vault = useAgentGuardVault(tokenAddress);
+  const pendingTransactionStorageKey = vault.address
+    ? getVaultPendingTransactionStorageKey(vault.address)
+    : undefined;
   const publicClient = usePublicClient({ chainId: AGENT_GUARD_VAULT_CHAIN_ID });
   const { writeContractAsync, isPending: isWalletRequestPending } =
     useWriteContract();
@@ -135,6 +160,132 @@ export function ExecutionVaultAgentPanel() {
   ].join(":");
   const observedWalletIdentity = useRef(walletIdentityKey);
 
+  const applyStoredPendingTransaction = useCallback(
+    (storageKey: string): void => {
+    const stored = readVaultPendingTransaction(storageKey);
+    if (stored.kind === "invalid") {
+      setReceiptStorageError({ key: storageKey, message: stored.message });
+      return;
+    }
+
+    setLoadedReceiptStorageKey(storageKey);
+    setReceiptStorageError(undefined);
+    if (stored.kind === "pending") {
+      if (stored.record.kind === "submitted") {
+        setUnconfirmedHash(stored.record.hash);
+        setPendingSubmissionIntent(false);
+        setPendingTransfer(undefined);
+        setTransaction({
+          kind: "receipt-unknown",
+          hash: stored.record.hash,
+          message:
+            "A submitted transfer from an earlier page session is still awaiting receipt confirmation. Check its receipt before retrying.",
+        });
+      } else if (stored.record.kind === "recovered") {
+        const recoveryRestriction = getVaultPendingIntentRecoveryRestriction(
+          stored.record,
+          {
+            chainId: AGENT_GUARD_VAULT_CHAIN_ID,
+            vaultAddress: vault.address,
+            authorizedAgent: vault.authorizedAgent,
+            permissionActive: vault.permissionActive,
+            sessionId: vault.sessionId,
+          },
+        );
+        setUnconfirmedHash(undefined);
+        setPendingTransfer(undefined);
+        setPendingSubmissionIntent(Boolean(recoveryRestriction));
+        setTransaction(
+          recoveryRestriction
+            ? {
+                kind: "submission-unknown",
+                message: recoveryRestriction,
+              }
+            : {
+                kind: "submission-recovered",
+                message:
+                  vault.sessionId !== undefined &&
+                  vault.sessionId > stored.record.session.sessionId
+                    ? "The previous session has been invalidated on-chain. Its pending transfer cannot execute; review a fresh transfer before continuing."
+                    : "The owner revoked the session. Its pending transfer cannot execute, and reauthorization will create a new session before transfers resume.",
+              },
+        );
+      } else {
+        setUnconfirmedHash(undefined);
+        setPendingSubmissionIntent(true);
+        setPendingTransfer(undefined);
+        const detail =
+          stored.record.kind === "legacy-requesting"
+            ? "This legacy intent has no session identity and cannot be safely recovered in this vault."
+            : "A pending transfer intent has no transaction hash. The owner must revoke or rotate its session before recovery.";
+        setTransaction({ kind: "submission-unknown", message: detail });
+      }
+    } else {
+      setUnconfirmedHash(undefined);
+      setPendingSubmissionIntent(false);
+      setTransaction((current) =>
+        current.kind === "submission-unknown" ||
+        current.kind === "submission-recovered"
+          ? { kind: "idle" }
+          : current,
+      );
+    }
+    },
+    [
+      vault.address,
+      vault.authorizedAgent,
+      vault.permissionActive,
+      vault.sessionId,
+    ],
+  );
+
+  useEffect(() => {
+    if (!pendingTransactionStorageKey) return;
+    let active = true;
+    const loadPendingTransaction = () => {
+      if (!active) return;
+      applyStoredPendingTransaction(pendingTransactionStorageKey);
+    };
+    loadPendingTransaction();
+    const handleStorage = (event: StorageEvent) => {
+      if (
+        event.key !== pendingTransactionStorageKey &&
+        event.key !== null
+      ) {
+        return;
+      }
+      if (event.key === null || event.newValue === null) {
+        setReceiptStorageError({
+          key: pendingTransactionStorageKey,
+          message:
+            "The pending-transaction marker was removed in another tab. Check any tracked receipt before submitting again.",
+        });
+        return;
+      }
+      loadPendingTransaction();
+    };
+    window.addEventListener("storage", handleStorage);
+    return () => {
+      active = false;
+      window.removeEventListener("storage", handleStorage);
+    };
+  }, [
+    applyStoredPendingTransaction,
+    pendingTransactionStorageKey,
+    vault.authorizedAgent,
+    vault.permissionActive,
+    vault.sessionId,
+  ]);
+
+  const receiptStorageErrorForVault =
+    pendingTransactionStorageKey &&
+    receiptStorageError?.key === pendingTransactionStorageKey
+      ? receiptStorageError.message
+      : undefined;
+  const receiptStorageReady =
+    !pendingTransactionStorageKey ||
+    loadedReceiptStorageKey === pendingTransactionStorageKey;
+
   useEffect(() => {
     if (observedWalletIdentity.current === walletIdentityKey) return;
     observedWalletIdentity.current = walletIdentityKey;
@@ -154,6 +305,7 @@ export function ExecutionVaultAgentPanel() {
       connectedAddress,
       chainId,
       vaultAddress: vault.address,
+      sessionId: vault.sessionId,
       tokenAddress,
       recipientAddress,
       amountInput,
@@ -161,14 +313,19 @@ export function ExecutionVaultAgentPanel() {
   const isBusy =
     isConnectPending ||
     isWalletRequestPending ||
+    !receiptStorageReady ||
+    pendingSubmissionIntent ||
     transaction.kind === "preflight" ||
     transaction.kind === "wallet" ||
     transaction.kind === "receipt" ||
     transaction.kind === "refreshing";
   const fieldsDisabled =
     !vault.address ||
+    !receiptStorageReady ||
+    Boolean(receiptStorageErrorForVault) ||
     isBusy ||
     Boolean(unconfirmedHash) ||
+    pendingSubmissionIntent ||
     previewIsCurrent;
   const transferTokenAddressError =
     tokenAddressInput.trim().length > 0 && !tokenAddress
@@ -229,6 +386,7 @@ export function ExecutionVaultAgentPanel() {
     vault.authorizedAgent !== undefined &&
     vault.permissionActive !== undefined &&
     vault.permissionExpiresAt !== undefined &&
+    vault.sessionId !== undefined &&
     vault.blockTimestamp !== undefined;
 
   function connectAgentWallet() {
@@ -254,6 +412,42 @@ export function ExecutionVaultAgentPanel() {
       vaultAddress: vault.address,
     });
     if (restriction) throw new Error(restriction);
+  }
+
+  async function persistSubmittedHash(
+    hash: Hash,
+    session: VaultPendingTransactionSession,
+  ): Promise<boolean> {
+    if (!pendingTransactionStorageKey) {
+      setReceiptPersistenceWarning(
+        "The submitted transfer has no configured vault storage key. Keep this page open and check its receipt.",
+      );
+      return false;
+    }
+    const result = await saveVaultPendingTransaction(
+      pendingTransactionStorageKey,
+      hash,
+      session,
+    );
+    setReceiptPersistenceWarning(
+      result.success ? undefined : result.message,
+    );
+    return result.success;
+  }
+
+  async function clearPersistedHash(
+    target: VaultPendingTransactionClearTarget,
+  ): Promise<boolean> {
+    if (!pendingTransactionStorageKey) return false;
+    const result = await clearVaultPendingTransaction(
+      pendingTransactionStorageKey,
+      target,
+    );
+    setReceiptPersistenceWarning(
+      result.success ? undefined : result.message,
+    );
+    if (result.success) setReceiptStorageError(undefined);
+    return result.success;
   }
 
   function clearPreview() {
@@ -290,6 +484,7 @@ export function ExecutionVaultAgentPanel() {
       authorizedAgent,
       permissionActive,
       permissionExpiresAt,
+      sessionId,
       tokenAllowed,
       maxSpendingLimit,
       spendingUsed,
@@ -311,6 +506,12 @@ export function ExecutionVaultAgentPanel() {
         address: expectedIdentity.vaultAddress,
         abi: agentGuardVaultAbi,
         functionName: "permissionExpiresAt",
+        ...readAtBlock,
+      }),
+      publicClient.readContract({
+        address: expectedIdentity.vaultAddress,
+        abi: agentGuardVaultAbi,
+        functionName: "sessionId",
         ...readAtBlock,
       }),
       publicClient.readContract({
@@ -368,6 +569,7 @@ export function ExecutionVaultAgentPanel() {
       accountAddress: expectedIdentity.accountAddress,
       chainId: AGENT_GUARD_VAULT_CHAIN_ID,
       vaultAddress: expectedIdentity.vaultAddress,
+      sessionId,
       tokenAddress: freshTokenAddress,
       recipientAddress: freshRecipientAddress,
       amount,
@@ -379,6 +581,10 @@ export function ExecutionVaultAgentPanel() {
   async function stageTransfer() {
     if (
       !vault.address ||
+      !receiptStorageReady ||
+      Boolean(receiptStorageErrorForVault) ||
+      pendingSubmissionIntent ||
+      Boolean(unconfirmedHash) ||
       !connectedAddress ||
       chainId !== AGENT_GUARD_VAULT_CHAIN_ID ||
       !tokenAddress ||
@@ -426,8 +632,19 @@ export function ExecutionVaultAgentPanel() {
   async function submitPendingTransfer() {
     if (
       !pendingTransfer ||
-      !previewIsCurrent ||
-      unconfirmedHash ||
+      !receiptStorageReady ||
+      receiptStorageErrorForVault ||
+      pendingSubmissionIntent
+    ) {
+      return;
+    }
+    if (
+      !isVaultAgentTransferSubmittable({
+        hasPreview: true,
+        previewIsCurrent,
+        hasUnconfirmedTransaction:
+          Boolean(unconfirmedHash) || pendingSubmissionIntent,
+      }) ||
       !submissionLock.current.tryAcquire()
     ) {
       return;
@@ -443,6 +660,8 @@ export function ExecutionVaultAgentPanel() {
 
     let submittedHash: Hash | undefined;
     let walletRequestStarted = false;
+    let submissionIntentPersisted = false;
+    let existingPendingReservation = false;
     const requestEpoch = preflightEpoch.current.current();
     const previewIdentity: VaultAgentWalletIdentity = {
       accountAddress: pendingTransfer.accountAddress,
@@ -462,6 +681,7 @@ export function ExecutionVaultAgentPanel() {
               connectedAddress,
               chainId,
               vaultAddress: vault.address,
+              sessionId: vault.sessionId,
               tokenAddress,
               recipientAddress,
               amountInput,
@@ -481,6 +701,7 @@ export function ExecutionVaultAgentPanel() {
             !preflightEpoch.current.isCurrent(requestEpoch) ||
             currentTransfer.accountAddress.toLowerCase() !==
               pendingTransfer.accountAddress.toLowerCase() ||
+              currentTransfer.sessionId !== pendingTransfer.sessionId ||
             currentTransfer.amount !== pendingTransfer.amount ||
             currentTransfer.tokenDecimals !== pendingTransfer.tokenDecimals ||
             currentTransfer.vaultAddress.toLowerCase() !==
@@ -501,6 +722,7 @@ export function ExecutionVaultAgentPanel() {
               connectedAddress,
               chainId,
               vaultAddress: vault.address,
+              sessionId: vault.sessionId,
               tokenAddress,
               recipientAddress,
               amountInput,
@@ -510,6 +732,7 @@ export function ExecutionVaultAgentPanel() {
               "Transfer preview changed before wallet submission. Review the transfer again.",
             );
           }
+          walletRequestStarted = true;
           return writeContractAsync({
             address: pendingTransfer.vaultAddress,
             abi: agentGuardVaultAbi,
@@ -518,6 +741,7 @@ export function ExecutionVaultAgentPanel() {
               pendingTransfer.tokenAddress,
               pendingTransfer.recipientAddress,
               pendingTransfer.amount,
+              pendingTransfer.sessionId,
             ],
             account: pendingTransfer.accountAddress,
             chainId: AGENT_GUARD_VAULT_CHAIN_ID,
@@ -531,21 +755,66 @@ export function ExecutionVaultAgentPanel() {
           const decimalsResult = await tokenDecimals.refetch();
           if (decimalsResult.error) throw decimalsResult.error;
         },
-        onSubmitted: (hash) => {
+        onSubmitted: async (hash) => {
           submittedHash = hash;
           setUnconfirmedHash(hash);
+          setPendingSubmissionIntent(false);
           setTransaction({ kind: "receipt", hash });
+          await persistSubmittedHash(hash, {
+            chainId: pendingTransfer.chainId,
+            vaultAddress: pendingTransfer.vaultAddress,
+            agentAddress: pendingTransfer.accountAddress,
+            sessionId: pendingTransfer.sessionId,
+          });
         },
-        onReceiptConfirmed: (hash) => {
+        onReceiptConfirmed: async (hash) => {
+          if (!(await clearPersistedHash({ kind: "submitted", hash }))) {
+            throw new Error(
+              "The receipt was confirmed, but its persistent guard could not be cleared. Check the receipt again before retrying.",
+            );
+          }
           setUnconfirmedHash(undefined);
+          setPendingSubmissionIntent(false);
           setTransaction({ kind: "refreshing", hash });
         },
-        onBeforeWrite: () => {
+        onBeforeWrite: async () => {
           if (!preflightEpoch.current.isCurrent(requestEpoch)) {
             throw new Error("Wallet or transfer inputs changed. Review the transfer again.");
           }
           assertCurrentWalletIdentity(previewIdentity);
-          walletRequestStarted = true;
+          if (!pendingTransactionStorageKey) {
+            throw new Error("The vault pending-transaction storage key is unavailable.");
+          }
+          const reservation = await reserveVaultPendingTransaction(
+            pendingTransactionStorageKey,
+            {
+              chainId: pendingTransfer.chainId,
+              vaultAddress: pendingTransfer.vaultAddress,
+              agentAddress: pendingTransfer.accountAddress,
+              sessionId: pendingTransfer.sessionId,
+            },
+          );
+          if (reservation.kind !== "reserved") {
+            existingPendingReservation =
+              reservation.kind === "already-pending";
+            if (reservation.kind === "already-pending") {
+              applyStoredPendingTransaction(pendingTransactionStorageKey);
+            } else if (reservation.kind === "error") {
+              setReceiptStorageError({
+                key: pendingTransactionStorageKey,
+                message: reservation.message,
+              });
+            }
+            throw new Error(
+              reservation.kind === "busy"
+                ? "Another tab is preparing a transfer. Retry only after it finishes."
+                : reservation.kind === "already-pending"
+                  ? "A pending transfer already exists for this vault. Check or reconcile it before submitting another."
+                  : reservation.message,
+            );
+          }
+          submissionIntentPersisted = true;
+          setPendingSubmissionIntent(true);
           setTransaction({ kind: "wallet" });
         },
       });
@@ -562,19 +831,98 @@ export function ExecutionVaultAgentPanel() {
       );
     } catch (error) {
       if (error instanceof VaultTransactionRevertedError) {
-        setUnconfirmedHash(undefined);
         setPendingTransfer(undefined);
-        setTransaction({
-          kind: "reverted",
-          hash: error.transactionHash,
-          message: error.message,
-        });
+        if (
+          await clearPersistedHash({
+            kind: "submitted",
+            hash: error.transactionHash,
+          })
+        ) {
+          setUnconfirmedHash(undefined);
+          setPendingSubmissionIntent(false);
+          setTransaction({
+            kind: "reverted",
+            hash: error.transactionHash,
+            message: error.message,
+          });
+        } else {
+          setTransaction({
+            kind: "receipt-unknown",
+            hash: error.transactionHash,
+            message:
+              "The receipt is reverted, but its persistent guard could not be cleared. Check the receipt again before retrying.",
+          });
+        }
       } else if (submittedHash) {
+        setPendingSubmissionIntent(false);
         setTransaction({
           kind: "receipt-unknown",
           hash: submittedHash,
           message:
             "The transaction was submitted but its receipt could not be confirmed. Do not retry until its status is checked.",
+        });
+      } else if (existingPendingReservation) {
+        return;
+      } else if (submissionIntentPersisted && !walletRequestStarted) {
+        if (
+          await clearPersistedHash({
+            kind: "requesting",
+            session: {
+              chainId: pendingTransfer.chainId,
+              vaultAddress: pendingTransfer.vaultAddress,
+              agentAddress: pendingTransfer.accountAddress,
+              sessionId: pendingTransfer.sessionId,
+            },
+          })
+        ) {
+          setPendingSubmissionIntent(false);
+          setTransaction({
+            kind: "error",
+            message: getVaultTransactionErrorMessage(error),
+          });
+        } else {
+          setPendingSubmissionIntent(true);
+          setTransaction({
+            kind: "submission-unknown",
+            message:
+              "The wallet request was not made, but its durable marker could not be cleared. Transfers remain disabled.",
+          });
+        }
+      } else if (
+        submissionIntentPersisted &&
+        walletRequestStarted &&
+        isVaultTransactionWalletRejection(error)
+      ) {
+        if (
+          await clearPersistedHash({
+            kind: "requesting",
+            session: {
+              chainId: pendingTransfer.chainId,
+              vaultAddress: pendingTransfer.vaultAddress,
+              agentAddress: pendingTransfer.accountAddress,
+              sessionId: pendingTransfer.sessionId,
+            },
+          })
+        ) {
+          setPendingSubmissionIntent(false);
+          setTransaction({
+            kind: "error",
+            message: getVaultTransactionErrorMessage(error),
+          });
+        } else {
+          setPendingSubmissionIntent(true);
+          setTransaction({
+            kind: "submission-unknown",
+            message:
+              "The wallet rejected the request, but its durable marker could not be cleared. Transfers remain disabled.",
+          });
+        }
+      } else if (submissionIntentPersisted) {
+        setPendingSubmissionIntent(true);
+        setTransaction({
+          kind: "submission-unknown",
+          message:
+            "The wallet request ended without a transaction hash and its submission status is uncertain. Do not retry; reconcile wallet activity first.",
         });
       } else if (
         walletRequestStarted ||
@@ -597,21 +945,36 @@ export function ExecutionVaultAgentPanel() {
       hash: unconfirmedHash,
       message: "Checking the submitted transaction receipt…",
     });
-    let receipt;
-    try {
-      receipt = await publicClient.getTransactionReceipt({
+    const receipt = await inspectVaultTransactionReceipt(() =>
+      publicClient.getTransactionReceipt({
         hash: unconfirmedHash,
-      });
-    } catch (error) {
+      }),
+    );
+    if (receipt.kind === "unknown") {
       setTransaction({
         kind: "receipt-unknown",
         hash: unconfirmedHash,
-        message: `Receipt status is not confirmed. Writes remain disabled. ${getVaultTransactionErrorMessage(error)}`,
+        message: `Receipt status is not confirmed. Writes remain disabled. ${getVaultTransactionErrorMessage(receipt.error)}`,
       });
       return;
     }
 
+    if (
+      !(await clearPersistedHash({
+        kind: "submitted",
+        hash: unconfirmedHash,
+      }))
+    ) {
+      setTransaction({
+        kind: "receipt-unknown",
+        hash: unconfirmedHash,
+        message:
+          "The receipt is confirmed, but its persistent guard could not be cleared. Check again before submitting another transfer.",
+      });
+      return;
+    }
     setUnconfirmedHash(undefined);
+    setPendingSubmissionIntent(false);
     setPendingTransfer(undefined);
     if (receipt.status !== "success") {
       setTransaction({
@@ -672,6 +1035,8 @@ export function ExecutionVaultAgentPanel() {
               : undefined;
   const transferDisabled =
     !vault.address ||
+    !receiptStorageReady ||
+    Boolean(receiptStorageErrorForVault) ||
     !isConnected ||
     chainId !== AGENT_GUARD_VAULT_CHAIN_ID ||
     !connectedAddress ||
@@ -680,7 +1045,8 @@ export function ExecutionVaultAgentPanel() {
     amountInput.trim().length === 0 ||
     previewIsCurrent ||
     isBusy ||
-    Boolean(unconfirmedHash);
+    Boolean(unconfirmedHash) ||
+    pendingSubmissionIntent;
   const remainingCapacityDisplay =
     remainingCapacity !== undefined &&
     typeof tokenDecimals.data === "number"
@@ -693,6 +1059,7 @@ export function ExecutionVaultAgentPanel() {
   return (
     <section
       className="dashboard-card vault-agent-panel"
+      id="vault-agent-panel"
       aria-labelledby="vault-agent-panel-title"
     >
       <div className="dashboard-card-top">
@@ -726,7 +1093,7 @@ export function ExecutionVaultAgentPanel() {
         )}
       </div>
 
-      {!isConnected && (
+      {!isConnected && vault.address && (
         <button
           type="button"
           className="permission-save-button"
@@ -736,7 +1103,12 @@ export function ExecutionVaultAgentPanel() {
           {isConnectPending ? "Waiting for wallet connection…" : "Connect agent wallet"}
         </button>
       )}
-      {!injectedConnector && !isConnected && (
+      {!isConnected && !vault.address && (
+        <p className="permission-field-help">
+          Agent wallet connection is unavailable until a Testnet vault address is configured.
+        </p>
+      )}
+      {!injectedConnector && !isConnected && vault.address && (
         <p className="permission-field-help">
           No injected EVM wallet connector is available in this browser.
         </p>
@@ -744,6 +1116,16 @@ export function ExecutionVaultAgentPanel() {
       {connectError && (
         <p className="permission-field-error" role="alert">
           Wallet connection failed: {getVaultTransactionErrorMessage(connectError)}
+        </p>
+      )}
+      {receiptStorageErrorForVault && (
+        <p className="permission-field-error" role="alert">
+          {receiptStorageErrorForVault}
+        </p>
+      )}
+      {receiptPersistenceWarning && (
+        <p className="permission-field-error" role="alert">
+          {receiptPersistenceWarning}
         </p>
       )}
 
@@ -936,7 +1318,10 @@ export function ExecutionVaultAgentPanel() {
           <dl>
             <div>
               <dt>Action</dt>
-              <dd>transferToken(address token, address recipient, uint256 amount)</dd>
+              <dd>
+                transferToken(address token, address recipient, uint256 amount,
+                uint256 expectedSessionId)
+              </dd>
             </div>
             <div>
               <dt>Network / chain ID</dt>
@@ -951,6 +1336,10 @@ export function ExecutionVaultAgentPanel() {
             <div>
               <dt>Agent wallet</dt>
               <dd>{pendingTransfer.accountAddress}</dd>
+            </div>
+            <div>
+              <dt>Expected session ID</dt>
+              <dd>{pendingTransfer.sessionId.toString()}</dd>
             </div>
             <div>
               <dt>Token address</dt>
@@ -974,9 +1363,11 @@ export function ExecutionVaultAgentPanel() {
             </div>
           </dl>
           <p>
-            The contract rechecks agent authorization, expiry, token allowlisting
-            and the session spending limit. Continue only if these exact
-            transaction details are correct.
+            The contract enforces the currently authorized agent, matching
+            session ID, active non-expired session, owner allowlist, and
+            cumulative per-token session limit. This frontend preflight is not
+            authorization; the contract is the final enforcement boundary.
+            Continue only if these exact transaction details are correct.
           </p>
           <div className="vault-token-preview-actions">
             <button
@@ -1052,6 +1443,9 @@ export function ExecutionVaultAgentPanel() {
                 Check receipt
               </button>
             </>
+          )}
+          {transaction.kind === "submission-unknown" && (
+            <span>{transaction.message}</span>
           )}
           {transaction.kind === "error" && (
             <>

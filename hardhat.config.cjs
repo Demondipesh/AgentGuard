@@ -1,4 +1,8 @@
 /* eslint-disable @typescript-eslint/no-require-imports */
+require("dotenv").config({
+  path: require("node:path").resolve(__dirname, ".env"),
+});
+
 require("@nomicfoundation/hardhat-ethers");
 require("@nomicfoundation/hardhat-chai-matchers");
 

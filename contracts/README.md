@@ -55,10 +55,11 @@ Required local environment variables:
 - `BSCSCAN_API_KEY` — reserved for future explorer verification; it is not used
   by the current deployment script.
 
-Copy `.env.example` to an ignored local environment file such as `.env.local`
-and fill it locally. Never commit real values, paste private keys into chat, or
-print environment variables. `.gitignore` ignores `.env*` and explicitly
-allows only `.env.example`.
+Copy `.env.example` to the project-root `.env` and fill it locally. The Hardhat
+configuration and preflight script load `.env` from the project root; `.env.local`
+is not read by these deployment tools. Never commit real values, paste private
+keys into chat, or print environment variables. `.gitignore` ignores `.env*`
+and explicitly allows only `.env.example`.
 
 To deploy, run `npm run deploy:bsc-testnet` from an interactive terminal. The
 script prints the target network, chain ID, deployer address, and owner

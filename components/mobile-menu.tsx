@@ -44,7 +44,7 @@ export function MobileMenu() {
             );
           })}
           <Link href="/dashboard" onClick={() => setIsOpen(false)}>
-            Dashboard preview <ArrowUpRight size={15} />
+              Open dashboard <ArrowUpRight size={15} />
           </Link>
         </nav>
       )}

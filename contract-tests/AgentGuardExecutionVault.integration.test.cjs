@@ -27,7 +27,7 @@ describe("AgentGuardExecutionVault local integration", function () {
       vault.connect(outsider).setTokenAllowed(token.target, true),
     ).to.be.revertedWithCustomError(vault, "UnauthorizedOwner");
     await expect(
-      vault.connect(outsider).transferToken(token.target, recipient.address, 1n),
+      vault.connect(outsider).transferToken(token.target, recipient.address, 1n, 1n),
     ).to.be.revertedWithCustomError(vault, "UnauthorizedAgent");
   });
 
@@ -64,18 +64,18 @@ describe("AgentGuardExecutionVault local integration", function () {
 
     await vault
       .connect(agent)
-      .transferToken(token.target, recipient.address, 60n);
+      .transferToken(token.target, recipient.address, 60n, 1n);
     expect(await token.balanceOf(recipient.address)).to.equal(60n);
     expect(await vault.spendingUsed(token.target)).to.equal(60n);
 
     await vault
       .connect(agent)
-      .transferToken(token.target, recipient.address, 30n);
+      .transferToken(token.target, recipient.address, 30n, 1n);
     expect(await token.balanceOf(recipient.address)).to.equal(90n);
     expect(await vault.spendingUsed(token.target)).to.equal(90n);
 
     await expect(
-      vault.connect(agent).transferToken(token.target, recipient.address, 11n),
+      vault.connect(agent).transferToken(token.target, recipient.address, 11n, 1n),
     )
       .to.be.revertedWithCustomError(vault, "SpendingLimitExceeded")
       .withArgs(spendingLimit, 90n, 11n);
@@ -85,7 +85,7 @@ describe("AgentGuardExecutionVault local integration", function () {
     await vault.connect(owner).revokeAgent();
     expect(await vault.permissionActive()).to.equal(false);
     await expect(
-      vault.connect(agent).transferToken(token.target, recipient.address, 1n),
+      vault.connect(agent).transferToken(token.target, recipient.address, 1n, 1n),
     ).to.be.revertedWithCustomError(vault, "PermissionInactive");
 
     await vault.connect(owner).authorizeAgent(agent.address);
@@ -99,7 +99,7 @@ describe("AgentGuardExecutionVault local integration", function () {
 
     await vault
       .connect(agent)
-      .transferToken(token.target, recipient.address, spendingLimit);
+      .transferToken(token.target, recipient.address, spendingLimit, 2n);
     expect(await vault.spendingUsed(token.target)).to.equal(spendingLimit);
     expect(await token.balanceOf(recipient.address)).to.equal(190n);
   });

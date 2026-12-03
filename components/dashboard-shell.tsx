@@ -15,24 +15,65 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import { useAccount, useConnect, useDisconnect } from "wagmi";
+import { AGENT_GUARD_VAULT_CHAIN_ID } from "@/lib/agentguard-vault";
 import { AGENT_ID_CHAIN_ID } from "@/lib/agent-id";
 
 const navigation = [
   { label: "Overview", href: "/dashboard", icon: LayoutDashboard, activePath: "/dashboard" },
-  { label: "Agent Identity", href: "/dashboard#identity", icon: Fingerprint },
+  { label: "Agent Identity", href: "/dashboard#identity", icon: Fingerprint, activePath: "/dashboard", activeHash: "#identity" },
   { label: "Permissions", href: "/dashboard/permissions", icon: Shield, activePath: "/dashboard/permissions" },
-  { label: "Activity", href: "/dashboard#activity", icon: Activity },
+  { label: "Activity", href: "/dashboard/activity", icon: Activity, activePath: "/dashboard/activity" },
+  { label: "Settings", href: "/dashboard/settings", icon: Settings2, activePath: "/dashboard/settings" },
   { label: "Documentation", href: "/#how-it-works", icon: BookOpen },
 ];
 
+function subscribeToHashChange(onChange: () => void) {
+  window.addEventListener("hashchange", onChange);
+  window.addEventListener("popstate", onChange);
+  return () => {
+    window.removeEventListener("hashchange", onChange);
+    window.removeEventListener("popstate", onChange);
+  };
+}
+
+function getCurrentHash() {
+  return window.location.hash;
+}
+
+function getServerHash() {
+  return "";
+}
+
 export function DashboardShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
+  const currentHash = useSyncExternalStore(
+    subscribeToHashChange,
+    getCurrentHash,
+    getServerHash,
+  );
+  const pageTitle =
+    pathname === "/dashboard/permissions"
+      ? "Permissions"
+      : pathname === "/dashboard/activity"
+        ? "Activity"
+        : pathname === "/dashboard/settings"
+          ? "Settings"
+          : "Overview";
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [connectionNotice, setConnectionNotice] = useState(false);
   const [connectionMessage, setConnectionMessage] = useState("");
   const [connectorMenuOpen, setConnectorMenuOpen] = useState(false);
+  const sidebarRef = useRef<HTMLElement>(null);
+  const menuButtonRef = useRef<HTMLButtonElement>(null);
+  const sidebarWasOpen = useRef(false);
   const { address, chainId, isConnected } = useAccount();
   const { connectors, connect, isPending, error: connectError } = useConnect();
   const { disconnect, isPending: isDisconnecting } = useDisconnect();
@@ -43,10 +84,12 @@ export function DashboardShell({ children }: { children: ReactNode }) {
     ? discoveredConnectors
     : connectors;
   const networkLabel = chainId
-    ? `${chainId === AGENT_ID_CHAIN_ID ? "BNB Smart Chain" : chainId === 97 ? "BNB Smart Chain Testnet" : "Unsupported network"} · ${chainId}`
+    ? `${chainId === AGENT_ID_CHAIN_ID ? "BNB Smart Chain Mainnet" : chainId === AGENT_GUARD_VAULT_CHAIN_ID ? "BNB Smart Chain Testnet" : "Unsupported network"} · ${chainId}`
     : isConnected
       ? "Network unavailable"
       : "Network · Not connected";
+  const isSupportedNetwork =
+    chainId === AGENT_ID_CHAIN_ID || chainId === AGENT_GUARD_VAULT_CHAIN_ID;
 
   const connectWallet = (connector: (typeof connectors)[number]) => {
     setConnectionNotice(true);
@@ -75,6 +118,53 @@ export function DashboardShell({ children }: { children: ReactNode }) {
     ? `${address.slice(0, 6)}…${address.slice(-4)}`
     : undefined;
 
+  useEffect(() => {
+    if (!sidebarOpen) {
+      if (sidebarWasOpen.current) {
+        menuButtonRef.current?.focus();
+        sidebarWasOpen.current = false;
+      }
+      return;
+    }
+
+    sidebarWasOpen.current = true;
+    const sidebar = sidebarRef.current;
+    const focusable = sidebar?.querySelectorAll<HTMLElement>(
+      'a[href], button:not([disabled])',
+    );
+    const focusTimer = window.setTimeout(
+      () => sidebar?.querySelector<HTMLElement>(".dashboard-nav-link")?.focus(),
+      200,
+    );
+
+    const handleSidebarKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setSidebarOpen(false);
+        return;
+      }
+      if (event.key !== "Tab" || !focusable?.length) return;
+
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (!sidebar?.contains(document.activeElement)) {
+        event.preventDefault();
+        first.focus();
+      } else if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+
+    document.addEventListener("keydown", handleSidebarKeyDown);
+    return () => {
+      window.clearTimeout(focusTimer);
+      document.removeEventListener("keydown", handleSidebarKeyDown);
+    };
+  }, [sidebarOpen]);
+
   return (
     <div className="dashboard-layout">
       {sidebarOpen && (
@@ -85,21 +175,32 @@ export function DashboardShell({ children }: { children: ReactNode }) {
           onClick={closeSidebar}
         />
       )}
-      <aside className={`dashboard-sidebar${sidebarOpen ? " dashboard-sidebar-open" : ""}`}>
+      <aside
+        ref={sidebarRef}
+        id="dashboard-sidebar"
+        aria-label="Dashboard sidebar"
+        className={`dashboard-sidebar${sidebarOpen ? " dashboard-sidebar-open" : ""}`}
+      >
         <Link className="dashboard-brand" href="/" aria-label="AgentGuard home">
           <span className="dashboard-brand-mark"><Shield size={18} strokeWidth={1.8} /></span>
           <span className="dashboard-brand-name">agent<span>guard</span></span>
         </Link>
         <div className="sidebar-section-label">WORKSPACE</div>
         <nav className="dashboard-nav" aria-label="Dashboard navigation">
-          {navigation.map(({ label, href, icon: Icon, activePath }) => {
-            const active = activePath === pathname;
+          {navigation.map(({ label, href, icon: Icon, activePath, activeHash }) => {
+            const active =
+              activePath === pathname &&
+              (activeHash
+                ? currentHash === activeHash
+                : activePath !== "/dashboard" || currentHash !== "#identity");
             return (
               <Link
                 className={`dashboard-nav-link${active ? " dashboard-nav-active" : ""}`}
                 href={href}
                 key={label}
-                aria-current={active ? "page" : undefined}
+                aria-current={
+                  active ? (activeHash ? "location" : "page") : undefined
+                }
                 title={label}
                 onClick={closeSidebar}
               >
@@ -109,11 +210,6 @@ export function DashboardShell({ children }: { children: ReactNode }) {
               </Link>
             );
           })}
-          <span className="dashboard-nav-link dashboard-nav-disabled" aria-disabled="true" title="Settings coming soon">
-            <Settings2 size={17} strokeWidth={1.7} />
-            <span>Settings</span>
-            <span className="nav-coming-soon">Soon</span>
-          </span>
         </nav>
         <div className="sidebar-spacer" />
         <Link className="sidebar-doc-link" href="/#how-it-works" onClick={closeSidebar}>
@@ -135,24 +231,32 @@ export function DashboardShell({ children }: { children: ReactNode }) {
         <header className="dashboard-topbar">
           <div className="dashboard-topbar-title">
             <button
+              ref={menuButtonRef}
               type="button"
               className="dashboard-mobile-menu"
               aria-label={sidebarOpen ? "Close navigation menu" : "Open navigation menu"}
               aria-expanded={sidebarOpen}
+              aria-controls="dashboard-sidebar"
               onClick={() => setSidebarOpen((open) => !open)}
             >
               {sidebarOpen ? <X size={19} /> : <Menu size={19} />}
             </button>
-            <span className="topbar-page-title">Overview</span>
-            <ChevronRight className="topbar-chevron" size={14} />
             <span className="topbar-page-context">Dashboard</span>
+            <ChevronRight className="topbar-chevron" size={14} />
+            <span className="topbar-page-title">{pageTitle}</span>
           </div>
           <div className="dashboard-topbar-actions">
-            <span className={`network-indicator${isConnected && chainId !== AGENT_ID_CHAIN_ID ? " network-unsupported" : ""}${isConnected && chainId === AGENT_ID_CHAIN_ID ? " network-supported" : ""}`}>
+            <span className={`network-indicator${isConnected && chainId && !isSupportedNetwork ? " network-unsupported" : ""}${isConnected && isSupportedNetwork ? " network-supported" : ""}`}>
               <span className="network-dot" />
               {networkLabel}
-              {chainId !== AGENT_ID_CHAIN_ID && chainId && (
-                <span className="network-unconnected">· Verification unavailable</span>
+              {chainId === AGENT_GUARD_VAULT_CHAIN_ID && (
+                <span className="network-unconnected">· Agent ID check on Mainnet</span>
+              )}
+              {chainId === AGENT_ID_CHAIN_ID && (
+                <span className="network-unconnected">· Vault actions on Testnet</span>
+              )}
+              {chainId && !isSupportedNetwork && (
+                <span className="network-unconnected">· App features unavailable</span>
               )}
             </span>
             <button

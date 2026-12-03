@@ -1,3 +1,4 @@
+
 "use client";
 
 import {
@@ -141,7 +142,9 @@ export function AgentIdentityCard() {
         </p>
       )}
       <p className="card-footnote">
-        Read-only ERC-721 balance check against the official Agent ID registry. Ownership indicates identity only, not trust or reputation.
+        Read-only ERC-721 balance check against the official Agent ID registry.
+        Ownership indicates identity only; it does not authorize vault access,
+        prove trust, or establish reputation.
       </p>
       <div className="identity-source-links">
         <a href={AGENT_ID_DOCUMENTATION_URL} target="_blank" rel="noreferrer">
@@ -164,12 +167,16 @@ export function WalletStatusCard() {
         ? "BNB Smart Chain Testnet"
         : chainId
           ? `Unsupported network · Chain ${chainId}`
-          : "Network unavailable";
+          : isConnected
+            ? "Network unavailable"
+            : "Not connected";
 
   return (
     <section className="dashboard-card wallet-card" aria-labelledby="wallet-title">
       <div className="dashboard-card-heading">
-        <div className="dashboard-card-heading-icon"><Wallet size={17} strokeWidth={1.7} /></div>
+        <div className="dashboard-card-heading-icon">
+          <Wallet size={17} strokeWidth={1.7} />
+        </div>
         <div>
           <p className="dashboard-card-eyebrow">Connection</p>
           <h2 id="wallet-title">Wallet status</h2>

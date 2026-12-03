@@ -346,7 +346,7 @@ function PermissionManagerSession() {
         <div className="dashboard-welcome permissions-welcome">
           <div>
             <p className="dashboard-eyebrow">CONTROL CENTER <span>/</span> PERMISSIONS</p>
-            <h1>Permission profiles.</h1>
+            <h1>Permissions</h1>
             <p className="welcome-subtitle">
               Configure a local profile and review its access boundaries.
             </p>

@@ -1,8 +1,14 @@
 "use client";
 
 import { AlertCircle, Check, LoaderCircle, ShieldAlert } from "lucide-react";
-import { useMemo, useRef, useState } from "react";
-import { useAccount, usePublicClient, useWriteContract } from "wagmi";
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  useAccount,
+  useConfig,
+  usePublicClient,
+  useWriteContract,
+} from "wagmi";
+import { getConnection } from "wagmi/actions";
 import type { Address, Hash } from "viem";
 import { useAgentGuardVault } from "@/hooks/use-agentguard-vault";
 import {
@@ -18,12 +24,21 @@ import {
   VaultTransactionRevertedError,
 } from "@/lib/vault-token-management";
 import {
+  getVaultPendingIntentRecoveryRestriction,
+  getVaultPendingTransactionStorageKey,
+  readVaultPendingTransaction,
+  recoverVaultPendingTransactionIntent,
+  type VaultPendingTransactionRecord,
+} from "@/lib/vault-agent-execution";
+import {
   formatSessionExpiration,
   getAuthorizationRestriction,
   getSessionTimeRemaining,
   getVaultSessionStatus,
   isValidAgentAddress,
+  MAX_SESSION_DURATION_DAYS,
   normalizeAgentAddress,
+  parseAuthorizationExpirationTimestamp,
   parseSessionExpirationTimestamp,
   type VaultSessionStatus,
 } from "@/lib/vault-session-management";
@@ -54,6 +69,10 @@ type TransactionState =
   | { kind: "receipt-unknown"; action: string; hash: Hash; message: string }
   | { kind: "error"; message: string };
 
+type PendingIntentState =
+  | { key: string; record: VaultPendingTransactionRecord }
+  | { key: string; error: string };
+
 const SESSION_STATUS_LABELS: Record<VaultSessionStatus, string> = {
   "not-authorized": "No agent authorized",
   active: "Active",
@@ -83,13 +102,19 @@ export function ExecutionVaultSessionManager() {
   const [unconfirmedHash, setUnconfirmedHash] = useState<Hash>();
   const [isRetryingReads, setIsRetryingReads] = useState(false);
   const [readError, setReadError] = useState<string>();
+  const [pendingIntent, setPendingIntent] = useState<PendingIntentState>();
+  const [isRecoveringIntent, setIsRecoveringIntent] = useState(false);
+  const [intentRecoveryMessage, setIntentRecoveryMessage] =
+    useState<string>();
   const submissionInProgress = useRef(false);
+  const intentRecoveryInProgress = useRef(false);
 
   const agentAddress = useMemo(() => {
     if (!isValidAgentAddress(agentAddressInput)) return undefined;
     return normalizeAgentAddress(agentAddressInput);
   }, [agentAddressInput]);
   const vault = useAgentGuardVault();
+  const config = useConfig();
   const publicClient = usePublicClient({ chainId: AGENT_GUARD_VAULT_CHAIN_ID });
   const { writeContractAsync, isPending: isWalletRequestPending } =
     useWriteContract();
@@ -100,6 +125,13 @@ export function ExecutionVaultSessionManager() {
     ownerAddress: vault.owner,
     chainId,
   });
+  const pendingIntentStorageKey = vault.address
+    ? getVaultPendingTransactionStorageKey(vault.address)
+    : undefined;
+  const currentPendingIntent =
+    pendingIntentStorageKey && pendingIntent?.key === pendingIntentStorageKey
+      ? pendingIntent
+      : undefined;
   const onChainTimestamp = vault.blockTimestamp;
   const sessionStatus = getVaultSessionStatus({
     authorizedAgent: vault.authorizedAgent,
@@ -114,12 +146,53 @@ export function ExecutionVaultSessionManager() {
   });
   const isBusy =
     isWalletRequestPending ||
+    isRecoveringIntent ||
     transaction.kind === "wallet" ||
     transaction.kind === "receipt" ||
     transaction.kind === "refreshing";
-  const fieldsDisabled = !vault.address || isBusy || Boolean(unconfirmedHash);
+  const fieldsDisabled =
+    !vault.address ||
+    isBusy ||
+    isRecoveringIntent ||
+    Boolean(unconfirmedHash);
   const canWrite =
-    !ownerRestriction && !isBusy && !unconfirmedHash && Boolean(publicClient);
+    !ownerRestriction &&
+    !isBusy &&
+    !unconfirmedHash &&
+    !isRecoveringIntent &&
+    Boolean(publicClient);
+
+  useEffect(() => {
+    if (!pendingIntentStorageKey) {
+      return;
+    }
+    const refreshPendingIntent = (event?: StorageEvent) => {
+      if (
+        event &&
+        event.key !== pendingIntentStorageKey &&
+        event.key !== null
+      ) {
+        return;
+      }
+      const result = readVaultPendingTransaction(pendingIntentStorageKey);
+      if (result.kind === "pending") {
+        setPendingIntent({
+          key: pendingIntentStorageKey,
+          record: result.record,
+        });
+      } else if (result.kind === "invalid") {
+        setPendingIntent({
+          key: pendingIntentStorageKey,
+          error: result.message,
+        });
+      } else {
+        setPendingIntent(undefined);
+      }
+    };
+    refreshPendingIntent();
+    window.addEventListener("storage", refreshPendingIntent);
+    return () => window.removeEventListener("storage", refreshPendingIntent);
+  }, [pendingIntentStorageKey]);
 
   let parsedExpiration: bigint | undefined;
   let expirationError: string | undefined;
@@ -132,6 +205,17 @@ export function ExecutionVaultSessionManager() {
     } catch (error) {
       expirationError = getVaultTransactionErrorMessage(error);
     }
+  }
+
+  let authorizationExpirationError: string | undefined;
+  try {
+    parseAuthorizationExpirationTimestamp(
+      expirationInput,
+      onChainTimestamp,
+      vault.permissionExpiresAt,
+    );
+  } catch (error) {
+    authorizationExpirationError = getVaultTransactionErrorMessage(error);
   }
 
   const agentAddressError =
@@ -197,6 +281,20 @@ export function ExecutionVaultSessionManager() {
       });
       return;
     }
+    let expiration: bigint;
+    try {
+      expiration = parseAuthorizationExpirationTimestamp(
+        expirationInput,
+        onChainTimestamp,
+        vault.permissionExpiresAt,
+      );
+    } catch (error) {
+      setTransaction({
+        kind: "error",
+        message: getVaultTransactionErrorMessage(error),
+      });
+      return;
+    }
     if (
       vault.permissionExpiresAt === undefined ||
       vault.sessionId === undefined
@@ -212,7 +310,7 @@ export function ExecutionVaultSessionManager() {
     setPendingAction({
       kind: "authorize",
       agentAddress,
-      expiration: vault.permissionExpiresAt,
+      expiration,
       nextSessionId: vault.sessionId + BigInt(1),
     });
   }
@@ -228,8 +326,126 @@ export function ExecutionVaultSessionManager() {
     });
   }
 
+  async function recoverPendingIntent() {
+    if (
+      !currentPendingIntent ||
+      !("record" in currentPendingIntent) ||
+      currentPendingIntent.record.kind !== "requesting" ||
+      !pendingIntentStorageKey ||
+      !vault.address ||
+      !publicClient ||
+      !canWrite ||
+      intentRecoveryInProgress.current
+    ) {
+      return;
+    }
+
+    intentRecoveryInProgress.current = true;
+    setIsRecoveringIntent(true);
+    setIntentRecoveryMessage(undefined);
+    try {
+      if ((await publicClient.getChainId()) !== AGENT_GUARD_VAULT_CHAIN_ID) {
+        throw new Error("Connect to BNB Smart Chain Testnet (chain ID 97).");
+      }
+      const block = await publicClient.getBlock();
+      if (block.number === null) {
+        throw new Error("The latest BNB Testnet block number is unavailable.");
+      }
+      const readAtBlock = { blockNumber: block.number };
+      const [owner, permissionActive, sessionId, authorizedAgent] =
+        await Promise.all([
+          publicClient.readContract({
+            address: vault.address,
+            abi: agentGuardVaultAbi,
+            functionName: "owner",
+            ...readAtBlock,
+          }),
+          publicClient.readContract({
+            address: vault.address,
+            abi: agentGuardVaultAbi,
+            functionName: "permissionActive",
+            ...readAtBlock,
+          }),
+          publicClient.readContract({
+            address: vault.address,
+            abi: agentGuardVaultAbi,
+            functionName: "sessionId",
+            ...readAtBlock,
+          }),
+          publicClient.readContract({
+            address: vault.address,
+            abi: agentGuardVaultAbi,
+            functionName: "authorizedAgent",
+            ...readAtBlock,
+          }),
+        ]);
+      const connection = getConnection(config);
+      assertVaultOwnerCanManageTokens({
+        vaultAddress: vault.address,
+        connectedAddress: connection.address,
+        ownerAddress: owner,
+        chainId: connection.chainId,
+      });
+      if ((await publicClient.getChainId()) !== AGENT_GUARD_VAULT_CHAIN_ID) {
+        throw new Error("The BNB Testnet RPC network changed during recovery.");
+      }
+      const recoveryContext = {
+        chainId: AGENT_GUARD_VAULT_CHAIN_ID,
+        vaultAddress: vault.address,
+        authorizedAgent,
+        permissionActive,
+        sessionId,
+      };
+      const restriction = getVaultPendingIntentRecoveryRestriction(
+        currentPendingIntent.record,
+        recoveryContext,
+      );
+      if (restriction) throw new Error(restriction);
+
+      const result = await recoverVaultPendingTransactionIntent(
+        pendingIntentStorageKey,
+        currentPendingIntent.record,
+        recoveryContext,
+        undefined,
+        undefined,
+        () => {
+          const currentConnection = getConnection(config);
+          assertVaultOwnerCanManageTokens({
+            vaultAddress: vault.address,
+            connectedAddress: currentConnection.address,
+            ownerAddress: owner,
+            chainId: currentConnection.chainId,
+          });
+        },
+      );
+      if (!result.success) throw new Error(result.message);
+      setIntentRecoveryMessage(
+        "The old session-bound transfer is now blocked. The intent remains recorded until a newer session is authorized.",
+      );
+      const updated = readVaultPendingTransaction(pendingIntentStorageKey);
+      if (updated.kind === "pending") {
+        setPendingIntent({
+          key: pendingIntentStorageKey,
+          record: updated.record,
+        });
+      }
+    } catch (error) {
+      setIntentRecoveryMessage(getVaultTransactionErrorMessage(error));
+    } finally {
+      intentRecoveryInProgress.current = false;
+      setIsRecoveringIntent(false);
+    }
+  }
+
   async function submitPendingAction() {
-    if (!pendingAction || submissionInProgress.current || unconfirmedHash) return;
+    if (
+      !pendingAction ||
+      submissionInProgress.current ||
+      intentRecoveryInProgress.current ||
+      unconfirmedHash
+    ) {
+      return;
+    }
     if (!publicClient) {
       setTransaction({
         kind: "error",
@@ -271,6 +487,11 @@ export function ExecutionVaultSessionManager() {
             if (!isValidAgentAddress(pendingAction.agentAddress)) {
               throw new Error("The agent address is invalid or zero.");
             }
+            parseAuthorizationExpirationTimestamp(
+              pendingAction.expiration.toString(),
+              onChainTimestamp,
+              vault.permissionExpiresAt,
+            );
           } else if (!vault.permissionActive) {
             throw new Error("There is no active agent authorization to revoke.");
           }
@@ -462,16 +683,40 @@ export function ExecutionVaultSessionManager() {
     !canWrite ||
     !sessionDataReady ||
     !agentAddress ||
-    Boolean(authorizationRestriction);
+    Boolean(authorizationRestriction) ||
+    Boolean(authorizationExpirationError);
   const revocationDisabled =
     !canWrite ||
     !sessionDataReady ||
     vault.permissionActive !== true ||
     !vault.authorizedAgent;
+  const orphanedIntent =
+    currentPendingIntent &&
+    "record" in currentPendingIntent &&
+    currentPendingIntent.record.kind !== "submitted"
+      ? currentPendingIntent.record
+      : undefined;
+  const orphanedIntentRestriction = orphanedIntent
+    ? orphanedIntent.kind === "legacy-requesting"
+      ? "This legacy request has no session ID. It cannot be safely cleared from the application."
+      : getVaultPendingIntentRecoveryRestriction(orphanedIntent, {
+          chainId,
+          vaultAddress: vault.address,
+          authorizedAgent: vault.authorizedAgent,
+          permissionActive: vault.permissionActive,
+          sessionId: vault.sessionId,
+        })
+    : undefined;
+  const canRecoverIntent =
+    orphanedIntent?.kind === "requesting" &&
+    !orphanedIntentRestriction &&
+    canWrite &&
+    Boolean(pendingIntentStorageKey);
 
   return (
     <section
       className="dashboard-card vault-session-manager"
+      id="vault-session-manager"
       aria-labelledby="vault-session-manager-title"
     >
       <div className="dashboard-card-top">
@@ -568,6 +813,69 @@ export function ExecutionVaultSessionManager() {
         )}
       </div>
 
+      {currentPendingIntent && "error" in currentPendingIntent && (
+        <div className="vault-token-notice" role="alert">
+          <AlertCircle size={15} />
+          <span>
+            Pending transfer storage could not be verified. Recovery and agent
+            transfers remain disabled: {currentPendingIntent.error}
+          </span>
+        </div>
+      )}
+      {orphanedIntent && (
+        <div className="vault-token-notice" role="status">
+          <AlertCircle size={15} />
+          <div>
+            <strong>Orphaned agent transfer intent</strong>
+            {orphanedIntent.kind === "legacy-requesting" ? (
+              <p>
+                This older marker has no session identity. It cannot be cleared
+                safely by this interface. A new vault deployment has a separate
+                storage key; do not remove this marker manually.
+              </p>
+            ) : (
+              <>
+                <p>
+                  Vault: {orphanedIntent.session.vaultAddress} · Chain:{" "}
+                  {orphanedIntent.session.chainId} · Agent:{" "}
+                  {orphanedIntent.session.agentAddress} · Session:{" "}
+                  {orphanedIntent.session.sessionId.toString()}
+                </p>
+                <p>
+                  Recovery only records that this session is no longer able to
+                  execute the pending transfer. It does not submit a
+                  transaction. A revoked session must be reauthorized into a
+                  new session before the agent can transfer again.
+                </p>
+                {orphanedIntentRestriction && (
+                  <p>{orphanedIntentRestriction}</p>
+                )}
+                {intentRecoveryMessage && <p>{intentRecoveryMessage}</p>}
+                {orphanedIntent.kind === "requesting" && (
+                  <button
+                    type="button"
+                    className="permission-revoke-button"
+                    disabled={!canRecoverIntent || isRecoveringIntent}
+                    onClick={() => void recoverPendingIntent()}
+                  >
+                    {isRecoveringIntent
+                      ? "Verifying session…"
+                      : "Recover orphaned intent"}
+                  </button>
+                )}
+                {orphanedIntent.kind === "recovered" && (
+                  <p>
+                    Recovery is recorded. The next valid session ID must be
+                    greater than this intent&apos;s session ID before a new
+                    transfer can be reserved.
+                  </p>
+                )}
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
       <div className="vault-token-fields">
         <label className="vault-token-field">
           <span className="permission-field-label">Agent public wallet address</span>
@@ -628,8 +936,8 @@ export function ExecutionVaultSessionManager() {
           >
             {expirationError ??
               (onChainTimestamp === undefined
-                ? "Expiration is checked against the latest BNB Testnet block time."
-                : `Must be later than on-chain time ${onChainTimestamp.toString()}.`)}
+                ? `Enter a whole Unix timestamp in seconds, no more than ${MAX_SESSION_DURATION_DAYS} days after the latest BNB Testnet block time.`
+                : `Enter Unix seconds later than the latest BNB Testnet block time (${onChainTimestamp.toString()}), and within ${MAX_SESSION_DURATION_DAYS} days.`)}
           </span>
         </label>
       </div>
@@ -642,6 +950,12 @@ export function ExecutionVaultSessionManager() {
       {authorizationRestriction && (
         <p className="permission-field-help">{authorizationRestriction}</p>
       )}
+      {(expirationInput.length > 0 || onChainTimestamp === undefined) &&
+        authorizationExpirationError && (
+          <p className="permission-field-error">
+            {authorizationExpirationError}
+          </p>
+        )}
 
       <div className="vault-token-actions">
         <button

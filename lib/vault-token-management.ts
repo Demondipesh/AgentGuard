@@ -14,6 +14,16 @@ export type VaultTokenManagementContext = {
   chainId: number | undefined;
 };
 
+export type VaultTokenRecoveryContext = VaultTokenManagementContext & {
+  vaultStatus:
+    | "not-configured"
+    | "disconnected"
+    | "unsupported-network"
+    | "checking"
+    | "read-error"
+    | "ready";
+};
+
 export function getVaultTokenManagementRestriction(
   context: VaultTokenManagementContext,
 ): string | undefined {
@@ -38,10 +48,28 @@ export function getVaultTokenManagementRestriction(
   return undefined;
 }
 
+export function getVaultTokenRecoveryRestriction(
+  context: VaultTokenRecoveryContext,
+): string | undefined {
+  const managementRestriction = getVaultTokenManagementRestriction(context);
+  if (managementRestriction) return managementRestriction;
+  if (context.vaultStatus !== "ready") {
+    return "Owner recovery is unavailable until the configured vault is confirmed deployed and its state is readable.";
+  }
+  return undefined;
+}
+
 export function assertVaultOwnerCanManageTokens(
   context: VaultTokenManagementContext,
 ): void {
   const restriction = getVaultTokenManagementRestriction(context);
+  if (restriction) throw new Error(restriction);
+}
+
+export function assertVaultOwnerCanRecoverTokens(
+  context: VaultTokenRecoveryContext,
+): void {
+  const restriction = getVaultTokenRecoveryRestriction(context);
   if (restriction) throw new Error(restriction);
 }
 
@@ -53,6 +81,26 @@ export function normalizeVaultTokenAddress(input: string): Address {
   return getAddress(trimmed);
 }
 
+export function normalizeVaultTokenRecoveryAddress(input: string): Address {
+  const address = normalizeVaultTokenAddress(input);
+  if (address.toLowerCase() === "0x0000000000000000000000000000000000000000") {
+    throw new TypeError("Enter a non-zero ERC-20 token address.");
+  }
+  return address;
+}
+
+export function normalizeVaultTokenRecipientAddress(input: string): Address {
+  const trimmed = input.trim();
+  if (!isAddress(trimmed)) {
+    throw new TypeError("Enter a valid recipient address.");
+  }
+  const address = getAddress(trimmed);
+  if (address.toLowerCase() === "0x0000000000000000000000000000000000000000") {
+    throw new TypeError("Enter a non-zero recipient address.");
+  }
+  return address;
+}
+
 export function parseVaultTokenSpendingLimit(
   amount: string,
   tokenDecimals: number,
@@ -62,6 +110,80 @@ export function parseVaultTokenSpendingLimit(
     throw new RangeError("The token spending limit must be greater than zero.");
   }
   return rawUnits;
+}
+
+export function parseVaultTokenRecoveryAmount(
+  amount: string,
+  tokenDecimals: number,
+): bigint {
+  const rawUnits = parseTokenAmountToRawUnits(amount, tokenDecimals);
+  if (rawUnits === BigInt(0)) {
+    throw new RangeError("The recovery amount must be greater than zero.");
+  }
+  return rawUnits;
+}
+
+export function assertVaultTokenRecoveryBalance(
+  tokenBalance: bigint | undefined,
+  amount: bigint,
+): void {
+  if (tokenBalance === undefined) {
+    throw new Error("The vault token balance could not be verified.");
+  }
+  if (amount <= BigInt(0)) {
+    throw new RangeError("The recovery amount must be greater than zero.");
+  }
+  if (amount > tokenBalance) {
+    throw new RangeError("The recovery amount exceeds the vault token balance.");
+  }
+}
+
+export function prepareVaultTokenRecovery({
+  context,
+  tokenAddress,
+  recipientAddress,
+  amount,
+  tokenDecimals,
+  tokenBalance,
+}: {
+  context: VaultTokenRecoveryContext;
+  tokenAddress: string;
+  recipientAddress: string;
+  amount: string;
+  tokenDecimals: number;
+  tokenBalance: bigint | undefined;
+}): {
+  tokenAddress: Address;
+  recipientAddress: Address;
+  rawAmount: bigint;
+} {
+  assertVaultOwnerCanRecoverTokens(context);
+  const normalizedTokenAddress =
+    normalizeVaultTokenRecoveryAddress(tokenAddress);
+  const normalizedRecipientAddress =
+    normalizeVaultTokenRecipientAddress(recipientAddress);
+  const rawAmount = parseVaultTokenRecoveryAmount(amount, tokenDecimals);
+  assertVaultTokenRecoveryBalance(tokenBalance, rawAmount);
+
+  return {
+    tokenAddress: normalizedTokenAddress,
+    recipientAddress: normalizedRecipientAddress,
+    rawAmount,
+  };
+}
+
+export class VaultTokenTransactionSubmissionGuard {
+  private isLocked = false;
+
+  acquire(): boolean {
+    if (this.isLocked) return false;
+    this.isLocked = true;
+    return true;
+  }
+
+  release(): void {
+    this.isLocked = false;
+  }
 }
 
 export class VaultTransactionRevertedError extends Error {
@@ -80,6 +202,21 @@ export type VaultTransactionResult = {
   refreshError?: unknown;
 };
 
+export type VaultTransactionReceiptOutcome =
+  | { kind: "confirmed"; status: "success" | "reverted" }
+  | { kind: "unknown"; error: unknown };
+
+export async function inspectVaultTransactionReceipt(
+  readReceipt: () => Promise<{ status: "success" | "reverted" }>,
+): Promise<VaultTransactionReceiptOutcome> {
+  try {
+    const receipt = await readReceipt();
+    return { kind: "confirmed", status: receipt.status };
+  } catch (error) {
+    return { kind: "unknown", error };
+  }
+}
+
 export async function executeVaultTokenTransaction({
   assertAuthorized,
   write,
@@ -93,21 +230,24 @@ export async function executeVaultTokenTransaction({
   write: () => Promise<Hash>;
   waitForReceipt: (hash: Hash) => Promise<{ status: "success" | "reverted" }>;
   refetch: () => Promise<void>;
-  onSubmitted?: (hash: Hash) => void;
-  onReceiptConfirmed?: (hash: Hash) => void;
-  onBeforeWrite?: () => void;
+  onSubmitted?: (hash: Hash) => unknown | Promise<unknown>;
+  onReceiptConfirmed?: (hash: Hash) => unknown | Promise<unknown>;
+  onBeforeWrite?: () => void | Promise<void>;
 }): Promise<VaultTransactionResult> {
   await assertAuthorized();
-  onBeforeWrite?.();
+  await onBeforeWrite?.();
   const transactionHash = await write();
-  onSubmitted?.(transactionHash);
+  await onSubmitted?.(transactionHash);
 
-  const receipt = await waitForReceipt(transactionHash);
+  const receipt = await inspectVaultTransactionReceipt(() =>
+    waitForReceipt(transactionHash),
+  );
+  if (receipt.kind === "unknown") throw receipt.error;
   if (receipt.status !== "success") {
     throw new VaultTransactionRevertedError(transactionHash);
   }
 
-  onReceiptConfirmed?.(transactionHash);
+  await onReceiptConfirmed?.(transactionHash);
   try {
     await refetch();
     return { transactionHash, refreshed: true };
@@ -116,7 +256,7 @@ export async function executeVaultTokenTransaction({
   }
 }
 
-export function getVaultTransactionErrorMessage(error: unknown): string {
+export function isVaultTransactionWalletRejection(error: unknown): boolean {
   let current: unknown = error;
   for (let depth = 0; depth < 5 && current; depth += 1) {
     if (typeof current !== "object") break;
@@ -125,9 +265,16 @@ export function getVaultTransactionErrorMessage(error: unknown): string {
       candidate.code === 4001 ||
       candidate.name === "UserRejectedRequestError"
     ) {
-      return "The wallet request was rejected. No transaction was submitted.";
+      return true;
     }
     current = candidate.cause;
+  }
+  return false;
+}
+
+export function getVaultTransactionErrorMessage(error: unknown): string {
+  if (isVaultTransactionWalletRejection(error)) {
+    return "The wallet request was rejected. No transaction was submitted.";
   }
 
   return error instanceof Error

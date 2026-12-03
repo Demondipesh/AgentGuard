@@ -6,8 +6,13 @@ import {
   LoaderCircle,
   RefreshCw,
   Wallet,
+  type LucideIcon,
 } from "lucide-react";
-import { AGENT_GUARD_VAULT_CHAIN_ID, AGENT_GUARD_VAULT_CHAIN_NAME } from "@/lib/agentguard-vault";
+import {
+  AGENT_GUARD_VAULT_CHAIN_ID,
+  AGENT_GUARD_VAULT_CHAIN_NAME,
+} from "@/lib/agentguard-vault";
+import type { VaultDeploymentVerification } from "@/lib/vault-deployment-verification";
 import { useAgentGuardVault } from "@/hooks/use-agentguard-vault";
 
 function shortenAddress(address: string) {
@@ -23,47 +28,61 @@ function formatExpiration(timestamp: bigint) {
   return new Date(Number(milliseconds)).toISOString();
 }
 
-const stateContent = {
+const verificationContent: Record<
+  VaultDeploymentVerification["status"] | "disconnected",
+  { title: string; description: string; icon: LucideIcon }
+> = {
   "not-configured": {
     title: "No deployment address configured",
-    description:
-      "No vault reads are being made. This vault has not been deployed or configured in the frontend.",
+    description: "Configure the Testnet vault address before checking deployment.",
+    icon: AlertCircle,
+  },
+  "invalid-address": {
+    title: "Invalid vault address",
+    description: "The configured address is not a valid EVM address.",
     icon: AlertCircle,
   },
   disconnected: {
     title: "Wallet disconnected",
-    description: "Connect a wallet to enable read-only vault state checks.",
+    description: "Connect a wallet on Testnet to check deployment and owner status.",
     icon: Wallet,
   },
-  "unsupported-network": {
-    title: "Unsupported network",
-    description: `Vault reads are limited to ${AGENT_GUARD_VAULT_CHAIN_NAME} (chain ${AGENT_GUARD_VAULT_CHAIN_ID}).`,
+  "wrong-network": {
+    title: "Wrong network",
+    description: `Connect to ${AGENT_GUARD_VAULT_CHAIN_NAME} (chain ${AGENT_GUARD_VAULT_CHAIN_ID}) to verify the vault.`,
     icon: AlertCircle,
   },
   checking: {
-    title: "Reading vault state",
-    description: "Fetching public contract state. No signature or transaction is requested.",
+    title: "Checking deployment",
+    description: "Checking Testnet RPC chain ID, contract bytecode, and vault owner. Read-only.",
     icon: LoaderCircle,
   },
-  "read-error": {
-    title: "Vault read unavailable",
-    description: "The configured vault could not be read. Check the RPC connection and retry.",
+  "contract-not-found": {
+    title: "Contract not found",
+    description: "No contract bytecode was returned for the configured address on Testnet.",
     icon: AlertCircle,
   },
-  ready: {
-    title: "Read-only vault state",
-    description: "Values below are public contract reads, not an authorization decision.",
+  "rpc-unavailable": {
+    title: "RPC unavailable",
+    description: "The Testnet RPC could not verify the chain, bytecode, or owner. Retry the check.",
+    icon: AlertCircle,
+  },
+  "vault-deployed": {
+    title: "Vault deployed",
+    description: "Testnet chain ID, contract bytecode, and on-chain owner were verified.",
     icon: Landmark,
   },
-} as const;
+};
 
 export function ExecutionVaultCard() {
   const vault = useAgentGuardVault();
-  const content = stateContent[vault.status];
+  const content = verificationContent[vault.deploymentVerification.status];
   const StatusIcon = content.icon;
   const networkLabel =
     vault.chainId === undefined
-      ? "Unavailable"
+      ? vault.isConnected
+        ? "Unavailable"
+        : "Not connected"
       : vault.chainId === AGENT_GUARD_VAULT_CHAIN_ID
         ? `${AGENT_GUARD_VAULT_CHAIN_NAME} · ${vault.chainId}`
         : `Unsupported · ${vault.chainId}`;
@@ -86,17 +105,21 @@ export function ExecutionVaultCard() {
         <span className="execution-vault-tag">
           {vault.address
             ? "DEVELOPMENT / TESTNET"
-            : "DEVELOPMENT / TESTNET / NOT DEPLOYED"}
+            : "TESTNET / ADDRESS NOT CONFIGURED"}
         </span>
       </div>
 
       <div
-        className={`identity-empty execution-vault-state execution-vault-${vault.status}`}
+        className={`identity-empty execution-vault-state execution-vault-${vault.deploymentVerification.status}`}
         aria-live="polite"
       >
         <div className="identity-emblem">
           <StatusIcon
-            className={vault.status === "checking" ? "verification-spinner" : ""}
+            className={
+              vault.deploymentVerification.status === "checking"
+                ? "verification-spinner"
+                : ""
+            }
             size={24}
             strokeWidth={1.5}
           />
@@ -105,21 +128,35 @@ export function ExecutionVaultCard() {
           <h3>{content.title}</h3>
           <p>{content.description}</p>
         </div>
-        {vault.status === "read-error" && (
+        {vault.deploymentVerification.status === "rpc-unavailable" && (
           <button
             className="verification-retry"
             type="button"
-            disabled={vault.isRefetching}
-            onClick={vault.retry}
+            disabled={vault.isVerifyingDeployment}
+            onClick={() => void vault.retryDeploymentVerification()}
           >
             <RefreshCw
               size={14}
-              className={vault.isRefetching ? "verification-spinner" : ""}
+              className={
+                vault.isVerifyingDeployment ? "verification-spinner" : ""
+              }
             />
             Retry
           </button>
         )}
       </div>
+
+      {vault.deploymentVerification.status === "vault-deployed" && (
+        <p className="card-description">
+          {vault.deploymentVerification.walletStatus ===
+          "owner-wallet-connected"
+            ? "Owner wallet connected"
+            : vault.deploymentVerification.walletStatus ===
+                "different-wallet-connected"
+              ? "Different wallet connected"
+              : "Connect the owner wallet to manage this vault."}
+        </p>
+      )}
 
       {vault.status === "ready" && (
         <div className="identity-details execution-vault-details">
@@ -178,8 +215,18 @@ export function ExecutionVaultCard() {
         </span>
         <span>Network: {networkLabel}</span>
         <span>
-          Vault address:{" "}
-          {vault.address ? shortenAddress(vault.address) : "Not configured"}
+          Configured vault address:{" "}
+          {vault.address ? (
+            <a
+              href={`https://testnet.bscscan.com/address/${vault.address}`}
+              target="_blank"
+              rel="noreferrer"
+            >
+              {vault.address}
+            </a>
+          ) : (
+            "Not configured"
+          )}
         </span>
       </div>
       <p className="card-footnote">

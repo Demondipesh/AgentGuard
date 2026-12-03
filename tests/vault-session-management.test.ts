@@ -7,6 +7,7 @@ import {
   getVaultSessionStatus,
   isValidAgentAddress,
   normalizeAgentAddress,
+  parseAuthorizationExpirationTimestamp,
   parseSessionExpirationTimestamp,
 } from "../lib/vault-session-management";
 
@@ -28,6 +29,10 @@ test("accepts only whole future Unix timestamps within uint256", () => {
     parseSessionExpirationTimestamp("2000000123", NOW),
     BigInt(2_000_000_123),
   );
+  assert.equal(
+    parseSessionExpirationTimestamp("2031536000", NOW),
+    NOW + BigInt(365 * 24 * 60 * 60),
+  );
   assert.throws(
     () => parseSessionExpirationTimestamp("2000000000", NOW),
     /later than the current on-chain time/,
@@ -43,6 +48,78 @@ test("accepts only whole future Unix timestamps within uint256", () => {
   assert.throws(
     () => parseSessionExpirationTimestamp("2000000001", undefined),
     /timestamp is unavailable/,
+  );
+});
+
+test("rejects unreasonable expiration dates and accidental extra digits", () => {
+  const latestTestnetTimestamp = BigInt(1_796_269_974);
+
+  assert.throws(
+    () =>
+      parseSessionExpirationTimestamp(
+        "17962698788",
+        latestTestnetTimestamp,
+      ),
+    /no more than 365 days.*Unix seconds, not milliseconds/,
+  );
+  assert.throws(
+    () =>
+      parseSessionExpirationTimestamp(
+        (NOW + BigInt(365 * 24 * 60 * 60) + BigInt(1)).toString(),
+        NOW,
+      ),
+    /no more than 365 days/,
+  );
+});
+
+test("requires a fresh, configured, bounded expiration before authorization", () => {
+  const latestTestnetTimestamp = BigInt(1_796_287_106);
+  const previousExpiration = BigInt(17_962_698_788);
+  const freshExpiration = BigInt(1_798_879_106);
+
+  assert.throws(
+    () =>
+      parseAuthorizationExpirationTimestamp(
+        "",
+        latestTestnetTimestamp,
+        previousExpiration,
+      ),
+    /Enter a new session expiration/,
+  );
+  assert.throws(
+    () =>
+      parseAuthorizationExpirationTimestamp(
+        previousExpiration.toString(),
+        latestTestnetTimestamp,
+        previousExpiration,
+      ),
+    /no more than 365 days/,
+  );
+  assert.throws(
+    () =>
+      parseAuthorizationExpirationTimestamp(
+        freshExpiration.toString(),
+        latestTestnetTimestamp,
+        previousExpiration,
+      ),
+    /Configure the entered expiration on-chain/,
+  );
+  assert.equal(
+    parseAuthorizationExpirationTimestamp(
+      freshExpiration.toString(),
+      latestTestnetTimestamp,
+      freshExpiration,
+    ),
+    freshExpiration,
+  );
+  assert.throws(
+    () =>
+      parseAuthorizationExpirationTimestamp(
+        freshExpiration.toString(),
+        undefined,
+        freshExpiration,
+      ),
+    /block timestamp is unavailable/,
   );
 });
 

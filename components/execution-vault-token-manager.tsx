@@ -18,9 +18,16 @@ import {
 } from "@/lib/agentguard-vault";
 import {
   executeVaultTokenTransaction,
+  assertVaultOwnerCanRecoverTokens,
   getVaultTokenManagementRestriction,
+  getVaultTokenRecoveryRestriction,
   getVaultTransactionErrorMessage,
+  normalizeVaultTokenRecoveryAddress,
+  normalizeVaultTokenRecipientAddress,
+  parseVaultTokenRecoveryAmount,
   parseVaultTokenSpendingLimit,
+  prepareVaultTokenRecovery,
+  VaultTokenTransactionSubmissionGuard,
   VaultTransactionRevertedError,
 } from "@/lib/vault-token-management";
 import { formatRawUnitsAsTokenAmount } from "@/lib/vault-token-config";
@@ -28,6 +35,9 @@ import { formatRawUnitsAsTokenAmount } from "@/lib/vault-token-config";
 const erc20MetadataAbi = parseAbi([
   "function symbol() view returns (string)",
   "function decimals() view returns (uint8)",
+]);
+const erc20BalanceAbi = parseAbi([
+  "function balanceOf(address account) view returns (uint256)",
 ]);
 
 type PendingAction =
@@ -44,6 +54,16 @@ type PendingAction =
       tokenDecimals: number;
       humanAmount: string;
       rawAmount: bigint;
+    }
+  | {
+      kind: "withdraw-token";
+      tokenAddress: Address;
+      tokenSymbol: string;
+      tokenDecimals: number;
+      humanAmount: string;
+      rawAmount: bigint;
+      recipientAddress: Address;
+      tokenBalance: bigint;
     };
 
 type TransactionState =
@@ -58,6 +78,9 @@ type TransactionState =
   | { kind: "error"; message: string };
 
 function getPendingActionLabel(action: PendingAction): string {
+  if (action.kind === "withdraw-token") {
+    return "Owner token recovery";
+  }
   if (action.kind === "spending-limit") {
     return "Set token-specific session spending limit";
   }
@@ -70,6 +93,8 @@ export function ExecutionVaultTokenManager() {
   const { address: connectedAddress, chainId, isConnected } = useAccount();
   const [tokenAddressInput, setTokenAddressInput] = useState("");
   const [spendingLimitInput, setSpendingLimitInput] = useState("");
+  const [recoveryRecipientInput, setRecoveryRecipientInput] = useState("");
+  const [recoveryAmountInput, setRecoveryAmountInput] = useState("");
   const [pendingAction, setPendingAction] = useState<PendingAction>();
   const [transaction, setTransaction] = useState<TransactionState>({
     kind: "idle",
@@ -77,7 +102,7 @@ export function ExecutionVaultTokenManager() {
   const [unconfirmedHash, setUnconfirmedHash] = useState<Hash>();
   const [readError, setReadError] = useState<string>();
   const [isRetryingReads, setIsRetryingReads] = useState(false);
-  const submissionInProgress = useRef(false);
+  const submissionGuard = useRef(new VaultTokenTransactionSubmissionGuard());
 
   const tokenAddress = useMemo(() => {
     const trimmed = tokenAddressInput.trim();
@@ -118,6 +143,40 @@ export function ExecutionVaultTokenManager() {
     connectedAddress,
     ownerAddress: vault.owner,
     chainId,
+  });
+  const recoveryContext = {
+    vaultAddress: vault.address,
+    connectedAddress,
+    ownerAddress: vault.owner,
+    chainId,
+    vaultStatus: vault.status,
+  } as const;
+  const recoveryRestriction =
+    getVaultTokenRecoveryRestriction(recoveryContext);
+  const recoveryTokenAddress = useMemo(() => {
+    if (!tokenAddress) return undefined;
+    try {
+      return normalizeVaultTokenRecoveryAddress(tokenAddress);
+    } catch {
+      return undefined;
+    }
+  }, [tokenAddress]);
+  const canReadRecoveryBalance =
+    Boolean(recoveryTokenAddress) &&
+    Boolean(vault.address) &&
+    !managementRestriction &&
+    vault.status === "ready";
+  const recoveryTokenBalance = useReadContract({
+    address: recoveryTokenAddress,
+    abi: erc20BalanceAbi,
+    functionName: "balanceOf",
+    args: vault.address ? [vault.address] : undefined,
+    chainId: AGENT_GUARD_VAULT_CHAIN_ID,
+    query: {
+      enabled: canReadRecoveryBalance,
+      retry: 1,
+      refetchOnWindowFocus: false,
+    },
   });
   const isBusy =
     isWalletRequestPending ||
@@ -165,6 +224,49 @@ export function ExecutionVaultTokenManager() {
     vault.error?.message ??
     tokenSymbol.error?.message ??
     tokenDecimals.error?.message;
+  let recoveryRecipientAddress: Address | undefined;
+  let recoveryRecipientError: string | undefined;
+  if (recoveryRecipientInput.trim().length > 0) {
+    try {
+      recoveryRecipientAddress =
+        normalizeVaultTokenRecipientAddress(recoveryRecipientInput);
+    } catch {
+      recoveryRecipientError = "Enter a valid, non-zero recipient address.";
+    }
+  }
+
+  let rawRecoveryAmount: bigint | undefined;
+  let recoveryAmountError: string | undefined;
+  if (recoveryAmountInput.length > 0) {
+    if (typeof tokenDecimals.data !== "number") {
+      recoveryAmountError = "Read the token decimals before entering an amount.";
+    } else {
+      try {
+        rawRecoveryAmount = parseVaultTokenRecoveryAmount(
+          recoveryAmountInput,
+          tokenDecimals.data,
+        );
+      } catch (error) {
+        recoveryAmountError = getVaultTransactionErrorMessage(error);
+      }
+    }
+  }
+  const recoveryBalanceError =
+    rawRecoveryAmount !== undefined &&
+    typeof recoveryTokenBalance.data === "bigint" &&
+    rawRecoveryAmount > recoveryTokenBalance.data
+      ? "The recovery amount exceeds the vault token balance."
+      : undefined;
+  const recoveryActionDisabled =
+    fieldDisabled ||
+    Boolean(recoveryRestriction) ||
+    !recoveryTokenAddress ||
+    !tokenMetadataReady ||
+    !recoveryRecipientAddress ||
+    rawRecoveryAmount === undefined ||
+    typeof recoveryTokenBalance.data !== "bigint" ||
+    Boolean(recoveryTokenBalance.error) ||
+    Boolean(recoveryBalanceError);
 
   function clearTransactionPreview() {
     if (unconfirmedHash) return;
@@ -216,10 +318,57 @@ export function ExecutionVaultTokenManager() {
     });
   }
 
+  function stageTokenRecovery() {
+    if (
+      recoveryActionDisabled ||
+      !tokenAddress ||
+      typeof tokenSymbol.data !== "string" ||
+      typeof tokenDecimals.data !== "number" ||
+      typeof recoveryTokenBalance.data !== "bigint"
+    ) {
+      return;
+    }
+
+    try {
+      const recovery = prepareVaultTokenRecovery({
+        context: recoveryContext,
+        tokenAddress,
+        recipientAddress: recoveryRecipientInput,
+        amount: recoveryAmountInput,
+        tokenDecimals: tokenDecimals.data,
+        tokenBalance: recoveryTokenBalance.data,
+      });
+      setTransaction({ kind: "idle" });
+      setPendingAction({
+        kind: "withdraw-token",
+        tokenAddress: recovery.tokenAddress,
+        recipientAddress: recovery.recipientAddress,
+        tokenSymbol: tokenSymbol.data,
+        tokenDecimals: tokenDecimals.data,
+        humanAmount: recoveryAmountInput,
+        rawAmount: recovery.rawAmount,
+        tokenBalance: recoveryTokenBalance.data,
+      });
+    } catch (error) {
+      setTransaction({
+        kind: "error",
+        message: getVaultTransactionErrorMessage(error),
+      });
+    }
+  }
+
+  async function refetchVaultAndRecoveryBalance() {
+    const vaultResult = await vault.refetch();
+    if (vaultResult.error) throw vaultResult.error;
+    if (canReadRecoveryBalance) {
+      const balanceResult = await recoveryTokenBalance.refetch();
+      if (balanceResult.error) throw balanceResult.error;
+    }
+  }
+
   async function submitPendingAction() {
     if (
       !pendingAction ||
-      submissionInProgress.current ||
       unconfirmedHash
     ) {
       return;
@@ -232,7 +381,7 @@ export function ExecutionVaultTokenManager() {
       return;
     }
 
-    submissionInProgress.current = true;
+    if (!submissionGuard.current.acquire()) return;
     const action = getPendingActionLabel(pendingAction);
     let submittedHash: Hash | undefined;
     setTransaction({ kind: "wallet", action });
@@ -240,6 +389,10 @@ export function ExecutionVaultTokenManager() {
     try {
       const result = await executeVaultTokenTransaction({
         assertAuthorized: () => {
+          if (pendingAction.kind === "withdraw-token") {
+            assertVaultOwnerCanRecoverTokens(recoveryContext);
+            return;
+          }
           const currentRestriction = getVaultTokenManagementRestriction({
             vaultAddress: vault.address,
             connectedAddress,
@@ -262,6 +415,20 @@ export function ExecutionVaultTokenManager() {
               chainId: AGENT_GUARD_VAULT_CHAIN_ID,
             });
           }
+          if (pendingAction.kind === "withdraw-token") {
+            return writeContractAsync({
+              address: vault.address,
+              abi: agentGuardVaultAbi,
+              functionName: "withdrawToken",
+              args: [
+                pendingAction.tokenAddress,
+                pendingAction.recipientAddress,
+                pendingAction.rawAmount,
+              ],
+              account: connectedAddress,
+              chainId: AGENT_GUARD_VAULT_CHAIN_ID,
+            });
+          }
           return writeContractAsync({
             address: vault.address,
             abi: agentGuardVaultAbi,
@@ -273,9 +440,31 @@ export function ExecutionVaultTokenManager() {
         },
         waitForReceipt: (hash) =>
           publicClient.waitForTransactionReceipt({ hash }),
-        refetch: async () => {
-          const result = await vault.refetch();
-          if (result.error) throw result.error;
+        refetch: refetchVaultAndRecoveryBalance,
+        onBeforeWrite: async () => {
+          if (pendingAction.kind !== "withdraw-token") return;
+          if (!vault.address || !publicClient) {
+            throw new Error("Vault address or Testnet read client is unavailable.");
+          }
+          const currentBalance = await publicClient.readContract({
+            address: pendingAction.tokenAddress,
+            abi: erc20BalanceAbi,
+            functionName: "balanceOf",
+            args: [vault.address],
+          });
+          const currentRecovery = prepareVaultTokenRecovery({
+            context: recoveryContext,
+            tokenAddress: pendingAction.tokenAddress,
+            recipientAddress: pendingAction.recipientAddress,
+            amount: pendingAction.humanAmount,
+            tokenDecimals: pendingAction.tokenDecimals,
+            tokenBalance: currentBalance,
+          });
+          if (currentRecovery.rawAmount !== pendingAction.rawAmount) {
+            throw new Error(
+              "The recovery preview changed. Review the recovery again before continuing.",
+            );
+          }
         },
         onSubmitted: (hash) => {
           submittedHash = hash;
@@ -328,7 +517,7 @@ export function ExecutionVaultTokenManager() {
         });
       }
     } finally {
-      submissionInProgress.current = false;
+      submissionGuard.current.release();
     }
   }
 
@@ -356,8 +545,7 @@ export function ExecutionVaultTokenManager() {
         setPendingAction(undefined);
         setTransaction({ kind: "refreshing", action, hash: unconfirmedHash });
         try {
-          const result = await vault.refetch();
-          if (result.error) throw result.error;
+          await refetchVaultAndRecoveryBalance();
           setTransaction({ kind: "success", action, hash: unconfirmedHash });
         } catch (error) {
           setTransaction({
@@ -400,6 +588,9 @@ export function ExecutionVaultTokenManager() {
       const results = await Promise.all([
         tokenSymbol.refetch(),
         tokenDecimals.refetch(),
+        ...(canReadRecoveryBalance
+          ? [recoveryTokenBalance.refetch()]
+          : []),
       ]);
       const failedRead = results.find((result) => result.error)?.error;
       if (failedRead) throw failedRead;
@@ -428,6 +619,7 @@ export function ExecutionVaultTokenManager() {
   return (
     <section
       className="dashboard-card vault-token-manager"
+      id="vault-token-manager"
       aria-labelledby="vault-token-manager-title"
     >
       <div className="dashboard-card-top">
@@ -449,6 +641,8 @@ export function ExecutionVaultTokenManager() {
         Allowlisting permits this vault to transfer the token under its on-chain
         rules; it does not certify that the token is safe or trustworthy. Removing
         a token disables transfers but preserves its configured limit if later restored.
+        The selected ERC-20 token is also used by the separate owner-only recovery
+        action below.
       </p>
 
       {managementRestriction && (
@@ -465,7 +659,9 @@ export function ExecutionVaultTokenManager() {
 
       <div className="vault-token-fields">
         <label className="vault-token-field">
-          <span className="permission-field-label">ERC-20 token address</span>
+          <span className="permission-field-label">
+            ERC-20 token address (management and recovery)
+          </span>
           <input
             className="permission-text-input"
             type="text"
@@ -635,6 +831,138 @@ export function ExecutionVaultTokenManager() {
         </button>
       </div>
 
+      {!managementRestriction && (
+        <section
+          className="vault-token-recovery"
+          aria-labelledby="vault-token-recovery-title"
+        >
+          <h3 id="vault-token-recovery-title">Owner token recovery</h3>
+          {recoveryRestriction ? (
+            <div className="vault-token-notice" role="status">
+              <AlertCircle size={15} />
+              <span>{recoveryRestriction}</span>
+            </div>
+          ) : (
+            <>
+              <p>
+                Recover ERC-20 tokens held by this vault. Recovery is owner-only,
+                independent of the agent allowlist and spending limit, and does
+                not support native BNB.
+              </p>
+              <label className="vault-token-field">
+                <span className="permission-field-label">
+                  Recovery recipient address
+                </span>
+                <input
+                  className="permission-text-input"
+                  type="text"
+                  inputMode="text"
+                  autoComplete="off"
+                  spellCheck={false}
+                  value={recoveryRecipientInput}
+                  disabled={fieldDisabled}
+                  aria-invalid={Boolean(recoveryRecipientError)}
+                  aria-describedby="vault-recovery-recipient-help"
+                  onChange={(event) => {
+                    setRecoveryRecipientInput(event.target.value);
+                    setPendingAction(undefined);
+                    setTransaction({ kind: "idle" });
+                  }}
+                />
+                <span
+                  id="vault-recovery-recipient-help"
+                  className={
+                    recoveryRecipientError
+                      ? "permission-field-error"
+                      : "permission-field-help"
+                  }
+                >
+                  {recoveryRecipientError ??
+                    "Enter a valid, non-zero EVM address to receive the ERC-20 tokens."}
+                </span>
+              </label>
+
+              <label className="vault-token-field">
+                <span className="permission-field-label">
+                  Recovery amount
+                  {tokenSymbol.data ? ` (${tokenSymbol.data})` : ""}
+                </span>
+                <input
+                  className="permission-text-input"
+                  type="text"
+                  inputMode="decimal"
+                  autoComplete="off"
+                  value={recoveryAmountInput}
+                  disabled={fieldDisabled}
+                  aria-invalid={Boolean(recoveryAmountError || recoveryBalanceError)}
+                  aria-describedby="vault-recovery-amount-help"
+                  onChange={(event) => {
+                    setRecoveryAmountInput(event.target.value);
+                    setPendingAction(undefined);
+                    setTransaction({ kind: "idle" });
+                  }}
+                />
+                <span
+                  id="vault-recovery-amount-help"
+                  className={
+                    recoveryAmountError || recoveryBalanceError
+                      ? "permission-field-error"
+                      : "permission-field-help"
+                  }
+                >
+                  {recoveryAmountError ??
+                    recoveryBalanceError ??
+                    (typeof tokenDecimals.data === "number"
+                      ? `Positive exact decimal amount; token supports ${tokenDecimals.data} decimal places.`
+                      : "Token decimals must be read before entering an amount.")}
+                </span>
+              </label>
+
+              <div className="vault-token-metadata" aria-live="polite">
+                {!recoveryTokenAddress ? (
+                  <p className="permission-field-error">
+                    Select a valid, non-zero ERC-20 token address above.
+                  </p>
+                ) : recoveryTokenBalance.error ? (
+                  <p className="permission-field-error">
+                    Vault token balance read failed:{" "}
+                    {recoveryTokenBalance.error.message}
+                  </p>
+                ) : typeof recoveryTokenBalance.data === "bigint" &&
+                  typeof tokenDecimals.data === "number" &&
+                  typeof tokenSymbol.data === "string" ? (
+                  <p>
+                    Available in vault:{" "}
+                    {formatRawUnitsAsTokenAmount(
+                      recoveryTokenBalance.data,
+                      tokenDecimals.data,
+                    )}{" "}
+                    {tokenSymbol.data} ({recoveryTokenBalance.data.toString()} raw
+                    units).
+                  </p>
+                ) : (
+                  <p>
+                    Vault balance is unavailable until the selected token and
+                    deployed vault reads succeed.
+                  </p>
+                )}
+              </div>
+
+              <div className="vault-token-actions">
+                <button
+                  type="button"
+                  className="permission-save-button"
+                  disabled={recoveryActionDisabled}
+                  onClick={stageTokenRecovery}
+                >
+                  Review token recovery
+                </button>
+              </div>
+            </>
+          )}
+        </section>
+      )}
+
       {pendingAction && (
         <div className="vault-token-preview" aria-live="polite">
           <h3>Transaction preview</h3>
@@ -651,7 +979,7 @@ export function ExecutionVaultTokenManager() {
               <dt>Exact token address</dt>
               <dd>{pendingAction.tokenAddress}</dd>
             </div>
-            {pendingAction.kind === "spending-limit" && (
+            {pendingAction.kind !== "allowlist" && (
               <>
                 <div>
                   <dt>Amount</dt>
@@ -666,6 +994,25 @@ export function ExecutionVaultTokenManager() {
                 <div>
                   <dt>Token decimals</dt>
                   <dd>{pendingAction.tokenDecimals}</dd>
+                </div>
+              </>
+            )}
+            {pendingAction.kind === "withdraw-token" && (
+              <>
+                <div>
+                  <dt>Recipient</dt>
+                  <dd>{pendingAction.recipientAddress}</dd>
+                </div>
+                <div>
+                  <dt>Vault balance at review</dt>
+                  <dd>
+                    {formatRawUnitsAsTokenAmount(
+                      pendingAction.tokenBalance,
+                      pendingAction.tokenDecimals,
+                    )}{" "}
+                    {pendingAction.tokenSymbol} (
+                    {pendingAction.tokenBalance.toString()} raw units)
+                  </dd>
                 </div>
               </>
             )}
@@ -748,6 +1095,7 @@ export function ExecutionVaultTokenManager() {
       )}
 
       {(tokenReadError ||
+        recoveryTokenBalance.error ||
         isRetryingReads ||
         transaction.kind === "refresh-warning") && (
         <button

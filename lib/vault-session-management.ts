@@ -2,6 +2,8 @@ import { isAddress, getAddress, type Address } from "viem";
 
 const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000";
 const MAX_UINT256 = (BigInt(1) << BigInt(256)) - BigInt(1);
+export const MAX_SESSION_DURATION_SECONDS = BigInt(365 * 24 * 60 * 60);
+export const MAX_SESSION_DURATION_DAYS = 365;
 
 export type VaultSessionStatus =
   | "not-authorized"
@@ -41,6 +43,38 @@ export function parseSessionExpirationTimestamp(
   if (expiration <= onChainTimestamp) {
     throw new RangeError("Expiration must be later than the current on-chain time.");
   }
+  if (expiration - onChainTimestamp > MAX_SESSION_DURATION_SECONDS) {
+    throw new RangeError(
+      `Expiration must be no more than ${MAX_SESSION_DURATION_DAYS} days after the latest BNB Testnet block timestamp. Enter Unix seconds, not milliseconds.`,
+    );
+  }
+  return expiration;
+}
+
+export function parseAuthorizationExpirationTimestamp(
+  input: string,
+  onChainTimestamp: bigint | undefined,
+  configuredExpiration: bigint | undefined,
+): bigint {
+  if (onChainTimestamp === undefined) {
+    throw new Error("The current BNB Testnet block timestamp is unavailable.");
+  }
+  if (input.trim().length === 0) {
+    throw new TypeError(
+      "Enter a new session expiration timestamp before authorizing an agent.",
+    );
+  }
+
+  const expiration = parseSessionExpirationTimestamp(input, onChainTimestamp);
+  if (configuredExpiration === undefined) {
+    throw new Error("Read the configured session expiration before authorizing an agent.");
+  }
+  if (expiration !== configuredExpiration) {
+    throw new Error(
+      "Configure the entered expiration on-chain before authorizing an agent.",
+    );
+  }
+
   return expiration;
 }
 

@@ -1,3 +1,4 @@
+
 "use client";
 
 import { useAccount, useReadContract } from "wagmi";
@@ -18,6 +19,7 @@ export type AgentIdStatus =
 export function useAgentIdVerification() {
   const { address, chainId, isConnected } = useAccount();
   const isSupportedNetwork = chainId === AGENT_ID_CHAIN_ID;
+
   const query = useReadContract({
     address: AGENT_ID_REGISTRY_ADDRESS,
     abi: agentIdAbi,
@@ -32,6 +34,7 @@ export function useAgentIdVerification() {
   });
 
   let status: AgentIdStatus;
+
   if (!isConnected || !address) {
     status = "not-connected";
   } else if (!isSupportedNetwork) {

@@ -1,7 +1,18 @@
 # AgentGuard Phase 9.1: On-Chain Permission Enforcement Architecture
 
-**Status:** Proposal only — no contracts deployed and no application code changed  
+**Status:** Architecture reference — the development vault and management UI
+have since been implemented, but no deployment has been confirmed and no vault
+address is configured in the frontend.  
 **Research checked:** 2026-11-27
+
+The design recommendations below describe the intended security boundary and
+future considerations; they are not all implemented. The current vault
+supports owner authorization, session expiry/revocation, allowlisted ERC-20
+transfers, per-token session limits, and session-bound transfers. Agent ID
+ownership remains a separate read-only frontend check and is not consumed by
+the vault as authorization. Local permission profiles and their policy
+simulator remain **DEMO / OFF-CHAIN**. See the [README](../README.md) for
+current application behavior and deployment status.
 
 ## Executive recommendation
 
@@ -85,8 +96,12 @@ execution, or user-supplied target/calldata path.
 Expose narrowly typed operations, for example:
 
 - Owner-only deposit-independent policy creation, update, and revocation.
-- Agent/executor-only `transferToken(token, recipient, amount)` and, if
-  deliberately supported, a bounded native-BNB transfer.
+- Agent/executor-only
+  `transferToken(token, recipient, amount, expectedSessionId)` and, if
+  deliberately supported, a bounded native-BNB transfer. The contract must
+  reject a transfer whose expected session ID is not the current session ID,
+  so a transaction queued before revocation cannot become valid again after
+  reauthorization.
 - Owner-only direct withdrawal to an owner-selected address, independent of
   an agent policy.
 - Owner-only emergency pause. Pausing must not prevent the owner's recovery

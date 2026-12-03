@@ -18,21 +18,21 @@ const capabilities = [
     number: "01",
     title: "Identity, established",
     description:
-      "Use an on-chain Agent ID as an identity anchor. Ownership is a starting point for access—not a claim about trust or reputation.",
+      "Check Agent ID ownership as a read-only identity signal. Ownership does not grant permission or establish trust.",
   },
   {
     icon: LockKeyhole,
     number: "02",
     title: "Permissions, scoped",
     description:
-      "Shape access around an application and the actions it needs. Keep authorization specific, understandable, and revocable.",
+      "Local profiles are simulations. A configured Testnet vault separately enforces explicit, revocable on-chain permissions.",
   },
   {
     icon: ScanLine,
     number: "03",
     title: "Activity, visible",
     description:
-      "Give people a clear view of permission changes and the on-chain evidence behind them, when live integrations are available.",
+      "AgentGuard currently has no configured activity log or on-chain event indexer, so the Activity view is unavailable and remains empty until that infrastructure is configured. No transactions are inferred or fabricated.",
   },
 ];
 
@@ -41,19 +41,43 @@ const steps = [
     number: "01",
     title: "Connect your wallet",
     description:
-      "Start with the wallet that controls the Agent ID. Your wallet remains in your control.",
+      "Connect to reveal a public account. Connecting requests no signature and does not authorize an agent.",
+    href: "/dashboard",
   },
   {
     number: "02",
-    title: "Confirm the identity",
+    title: "Check Agent ID ownership",
     description:
-      "Check ownership against the official Agent ID contract interface before relying on an identity.",
+      "This read-only check can establish identity only. It does not grant vault access or prove trust.",
+    href: "/dashboard#identity",
   },
   {
     number: "03",
-    title: "Set the boundaries",
+    title: "Set owner-controlled token limits",
     description:
-      "Create app-specific permissions with clear limits, then review or revoke them when you choose.",
+      "The vault owner controls the token allowlist and per-token limits. These controls need a configured Testnet vault.",
+    href: "/dashboard#vault-token-manager",
+  },
+  {
+    number: "04",
+    title: "Authorize an agent session",
+    description:
+      "The owner explicitly authorizes a separate agent wallet and expiry. Revocation and reauthorization are on-chain actions.",
+    href: "/dashboard#vault-session-manager",
+  },
+  {
+    number: "05",
+    title: "Review an execution request",
+    description:
+      "An authorized agent reviews the token, recipient, amount, and current vault state before requesting a transfer.",
+    href: "/dashboard#vault-agent-panel",
+  },
+  {
+    number: "06",
+    title: "Check the transaction result",
+    description:
+      "A submitted action stays pending until its receipt is confirmed. Activity is shown only when genuine events are available.",
+    href: "/dashboard/activity",
   },
 ];
 
@@ -80,7 +104,7 @@ function Header() {
           <Link href="/dashboard">Dashboard</Link>
         </nav>
         <Link className="header-cta" href="/dashboard">
-          Dashboard preview <ArrowUpRight size={15} />
+          Open dashboard <ArrowUpRight size={15} />
         </Link>
         <MobileMenu />
       </div>
@@ -160,9 +184,9 @@ function Approach() {
         <p className="section-kicker">The idea</p>
         <h2>Identity is the beginning.<br /><span>Permission is the boundary.</span></h2>
         <p className="section-intro">
-          AgentGuard is being designed to connect an Agent ID to explicit,
-          application-specific access—so people can understand and manage the
-          scope they authorize.
+          AgentGuard keeps Agent ID verification read-only and separate from
+          authorization. Browser-local profiles are demos; deployed vault
+          permissions are enforced independently on-chain.
         </p>
       </div>
       <div className="capability-grid">
@@ -194,20 +218,20 @@ function HowItWorks() {
             explicit, verifiable, and under the owner&apos;s control.
           </p>
           <span className="how-disclaimer">
-            Product concept only. Verification and permission features are not
-            connected yet.
+            Agent ID verification is read-only. Local profiles are demos, and
+            vault controls stay unavailable until a Testnet vault is configured.
           </span>
         </div>
         <div className="steps-list">
           {steps.map((step) => (
-            <article className="step-row" key={step.number}>
+            <Link className="step-row" href={step.href} key={step.number}>
               <span className="step-number">{step.number}</span>
               <div>
                 <h3>{step.title}</h3>
                 <p>{step.description}</p>
               </div>
               <ArrowUpRight className="step-arrow" size={17} />
-            </article>
+            </Link>
           ))}
         </div>
       </div>

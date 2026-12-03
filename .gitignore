@@ -6,5 +6,11 @@ coverage/
 *.tsbuildinfo
 cache_hardhat/
 artifacts_hardhat/
+deployment-records/
 .env*
 !.env.example
+*.pem
+*.key
+*.pfx
+*credentials*
+*secrets*

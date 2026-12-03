@@ -13,6 +13,7 @@ contract AgentGuardExecutionVault is ReentrancyGuard {
     error UnauthorizedAgent(address caller);
     error PermissionInactive();
     error PermissionExpired(uint256 expiration);
+    error SessionIdMismatch(uint256 expected, uint256 current);
     error InvalidAmount();
     error InvalidSpendingLimit();
     error InvalidSessionExpiration();
@@ -143,10 +144,14 @@ contract AgentGuardExecutionVault is ReentrancyGuard {
     function transferToken(
         address token,
         address recipient,
-        uint256 amount
+        uint256 amount,
+        uint256 expectedSessionId
     ) external nonReentrant {
         if (msg.sender != authorizedAgent) {
             revert UnauthorizedAgent(msg.sender);
+        }
+        if (expectedSessionId != sessionId) {
+            revert SessionIdMismatch(expectedSessionId, sessionId);
         }
         if (!permissionActive) revert PermissionInactive();
         if (block.timestamp >= permissionExpiresAt) {

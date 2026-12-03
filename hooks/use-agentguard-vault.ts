@@ -1,12 +1,17 @@
 "use client";
 
-import { useAccount, useBlock, useReadContract } from "wagmi";
+import { useQuery } from "@tanstack/react-query";
+import { useAccount, useBlock, usePublicClient, useReadContract } from "wagmi";
 import type { Address } from "viem";
 import {
   AGENT_GUARD_VAULT_ADDRESS,
   AGENT_GUARD_VAULT_CHAIN_ID,
   agentGuardVaultAbi,
 } from "@/lib/agentguard-vault";
+import {
+  readVaultOwner,
+  verifyVaultDeployment,
+} from "@/lib/vault-deployment-verification";
 
 export type AgentGuardVaultStatus =
   | "not-configured"
@@ -17,7 +22,43 @@ export type AgentGuardVaultStatus =
   | "ready";
 
 export function useAgentGuardVault(tokenAddress?: Address) {
-  const { chainId, isConnected } = useAccount();
+  const { address: accountAddress, chainId, isConnected } = useAccount();
+  const publicClient = usePublicClient({
+    chainId: AGENT_GUARD_VAULT_CHAIN_ID,
+  });
+  const deploymentQuery = useQuery({
+    queryKey: [
+      "agentguard-vault-deployment",
+      AGENT_GUARD_VAULT_ADDRESS?.toLowerCase(),
+      chainId,
+      accountAddress?.toLowerCase(),
+    ],
+    enabled:
+      Boolean(AGENT_GUARD_VAULT_ADDRESS) &&
+      isConnected &&
+      chainId === AGENT_GUARD_VAULT_CHAIN_ID,
+    staleTime: 0,
+    refetchOnMount: "always",
+    refetchOnWindowFocus: true,
+    retry: 1,
+    queryFn: async () => {
+      if (!publicClient) {
+        return { status: "rpc-unavailable" as const };
+      }
+      return verifyVaultDeployment({
+        address: AGENT_GUARD_VAULT_ADDRESS,
+        walletAddress: accountAddress,
+        reader: {
+          getChainId: () => publicClient.getChainId(),
+          getCode: (address) => publicClient.getCode({ address }),
+          readOwner: (address) =>
+            readVaultOwner(address, (parameters) =>
+              publicClient.readContract(parameters),
+            ),
+        },
+      });
+    },
+  });
   const canRead =
     Boolean(AGENT_GUARD_VAULT_ADDRESS) &&
     isConnected &&
@@ -138,10 +179,24 @@ export function useAgentGuardVault(tokenAddress?: Address) {
     void refetch();
   };
 
+  let deploymentVerification = deploymentQuery.data;
+  if (!AGENT_GUARD_VAULT_ADDRESS) {
+    deploymentVerification = { status: "not-configured" };
+  } else if (!isConnected || !accountAddress) {
+    deploymentVerification = { status: "disconnected" };
+  } else if (chainId !== AGENT_GUARD_VAULT_CHAIN_ID) {
+    deploymentVerification = { status: "wrong-network" };
+  } else if (deploymentQuery.isFetching || !deploymentVerification) {
+    deploymentVerification = { status: "checking" };
+  }
+
   return {
     address: AGENT_GUARD_VAULT_ADDRESS,
     chainId,
     isConnected,
+    deploymentVerification,
+    retryDeploymentVerification: deploymentQuery.refetch,
+    isVerifyingDeployment: deploymentQuery.isFetching,
     status,
     error,
     isRefetching,

@@ -103,6 +103,12 @@ function validateDeploymentEnvironment(env = process.env) {
     env.AGENTGUARD_VAULT_OWNER_ADDRESS,
   );
 
+  if (ownerAddress.toLowerCase() === deployerAddress.toLowerCase()) {
+    throw new DeploymentSafetyError(
+      "AGENTGUARD_VAULT_OWNER_ADDRESS must be different from the deployer address.",
+    );
+  }
+
   return { ownerAddress, expectedDeployerAddress: deployerAddress };
 }
 
@@ -180,6 +186,8 @@ module.exports = {
   assertDeploymentNetwork,
   assertTestnetChainId,
   createTestnetNetworks,
+  deriveDeployerAddress,
+  validateRpcUrl,
   validateDeploymentEnvironment,
   validateDeployerAddress,
   validateOwnerAddress,

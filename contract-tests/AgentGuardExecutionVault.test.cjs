@@ -49,6 +49,8 @@ describe("AgentGuardExecutionVault", function () {
 
   it("rejects non-owner authorization and configuration", async function () {
     const { agent, outsider, token, vault } = await deployConfiguredVault();
+    const latestBlock = await ethers.provider.getBlock("latest");
+    const newExpiration = BigInt(latestBlock.timestamp + 7200);
 
     await expect(
       vault.connect(agent).authorizeAgent(outsider.address),
@@ -61,6 +63,12 @@ describe("AgentGuardExecutionVault", function () {
     ).to.be.revertedWithCustomError(vault, "UnauthorizedOwner");
     await expect(
       vault.connect(agent).revokeAgent(),
+    ).to.be.revertedWithCustomError(vault, "UnauthorizedOwner");
+    await expect(
+      vault.connect(outsider).configureSessionExpiration(newExpiration),
+    ).to.be.revertedWithCustomError(vault, "UnauthorizedOwner");
+    await expect(
+      vault.connect(agent).emergencyRevokeAgent(),
     ).to.be.revertedWithCustomError(vault, "UnauthorizedOwner");
   });
 
@@ -84,7 +92,7 @@ describe("AgentGuardExecutionVault", function () {
     await expect(
       vault
         .connect(outsider)
-        .transferToken(token.target, recipient.address, 1n),
+        .transferToken(token.target, recipient.address, 1n, 1n),
     ).to.be.revertedWithCustomError(vault, "UnauthorizedAgent");
   });
 
@@ -95,7 +103,7 @@ describe("AgentGuardExecutionVault", function () {
     await expect(
       vault
         .connect(agent)
-        .transferToken(token.target, recipient.address, 25n),
+        .transferToken(token.target, recipient.address, 25n, 1n),
     )
       .to.emit(vault, "AgentTransferExecuted")
       .withArgs(agent.address, token.target, recipient.address, 25n, 25n, 1n);
@@ -116,7 +124,7 @@ describe("AgentGuardExecutionVault", function () {
     await expect(
       vault
         .connect(agent)
-        .transferToken(token.target, recipient.address, 1n),
+        .transferToken(token.target, recipient.address, 1n, 1n),
     ).to.be.revertedWithCustomError(vault, "PermissionInactive");
   });
 
@@ -132,7 +140,7 @@ describe("AgentGuardExecutionVault", function () {
     await expect(
       vault
         .connect(agent)
-        .transferToken(token.target, recipient.address, 1n),
+        .transferToken(token.target, recipient.address, 1n, 1n),
     )
       .to.be.revertedWithCustomError(vault, "PermissionExpired")
       .withArgs(expiration);
@@ -172,21 +180,21 @@ describe("AgentGuardExecutionVault", function () {
 
     await vault
       .connect(agent)
-      .transferToken(token.target, recipient.address, 60n);
+      .transferToken(token.target, recipient.address, 60n, 1n);
     await expect(
       vault
         .connect(agent)
-        .transferToken(token.target, recipient.address, 41n),
+        .transferToken(token.target, recipient.address, 41n, 1n),
     )
       .to.be.revertedWithCustomError(vault, "SpendingLimitExceeded")
       .withArgs(100n, 60n, 41n);
     expect(await vault.spendingUsed(token.target)).to.equal(60n);
     await vault
       .connect(agent)
-      .transferToken(secondToken.target, recipient.address, 200n);
+      .transferToken(secondToken.target, recipient.address, 200n, 1n);
     expect(await vault.spendingUsed(secondToken.target)).to.equal(200n);
     await expect(
-      vault.connect(agent).transferToken(secondToken.target, recipient.address, 1n),
+      vault.connect(agent).transferToken(secondToken.target, recipient.address, 1n, 1n),
     )
       .to.be.revertedWithCustomError(vault, "SpendingLimitExceeded")
       .withArgs(200n, 200n, 1n);
@@ -200,7 +208,7 @@ describe("AgentGuardExecutionVault", function () {
 
     await vault
       .connect(agent)
-      .transferToken(token.target, recipient.address, 100n);
+      .transferToken(token.target, recipient.address, 100n, 1n);
 
     expect(await vault.spendingUsed(token.target)).to.equal(100n);
     expect(await token.balanceOf(recipient.address)).to.equal(100n);
@@ -213,7 +221,7 @@ describe("AgentGuardExecutionVault", function () {
     await expect(
       vault
         .connect(agent)
-        .transferToken(token.target, recipient.address, 101n),
+        .transferToken(token.target, recipient.address, 101n, 1n),
     )
       .to.be.revertedWithCustomError(vault, "SpendingLimitExceeded")
       .withArgs(100n, 0n, 101n);
@@ -226,17 +234,17 @@ describe("AgentGuardExecutionVault", function () {
       await deployConfiguredVault();
 
     await expect(
-      vault.connect(agent).transferToken(token.target, recipient.address, 0n),
+      vault.connect(agent).transferToken(token.target, recipient.address, 0n, 1n),
     ).to.be.revertedWithCustomError(vault, "InvalidAmount");
     await expect(
       vault
         .connect(agent)
-        .transferToken(ethers.ZeroAddress, recipient.address, 1n),
+        .transferToken(ethers.ZeroAddress, recipient.address, 1n, 1n),
     ).to.be.revertedWithCustomError(vault, "InvalidAmount");
     await expect(
       vault
         .connect(agent)
-        .transferToken(token.target, ethers.ZeroAddress, 1n),
+        .transferToken(token.target, ethers.ZeroAddress, 1n, 1n),
     ).to.be.revertedWithCustomError(vault, "InvalidAmount");
   });
 
@@ -247,7 +255,7 @@ describe("AgentGuardExecutionVault", function () {
     await token.mint(vault.target, 100n);
 
     await expect(
-      vault.connect(agent).transferToken(token.target, recipient.address, 1n),
+      vault.connect(agent).transferToken(token.target, recipient.address, 1n, 1n),
     )
       .to.be.revertedWithCustomError(vault, "TokenNotAllowed")
       .withArgs(token.target);
@@ -257,7 +265,7 @@ describe("AgentGuardExecutionVault", function () {
     await vault.configureTokenSpendingLimit(token.target, 10n);
     await vault
       .connect(agent)
-      .transferToken(token.target, recipient.address, 1n);
+      .transferToken(token.target, recipient.address, 1n, 1n);
   });
 
   it("rejects zero and unconfigured token spending limits", async function () {
@@ -280,7 +288,7 @@ describe("AgentGuardExecutionVault", function () {
     await expect(
       vault
         .connect(agent)
-        .transferToken(unconfiguredToken.target, recipient.address, 1n),
+        .transferToken(unconfiguredToken.target, recipient.address, 1n, 1n),
     )
       .to.be.revertedWithCustomError(vault, "TokenSpendingLimitNotConfigured")
       .withArgs(unconfiguredToken.target);
@@ -288,13 +296,25 @@ describe("AgentGuardExecutionVault", function () {
   });
 
   it("lets the owner withdraw tokens without agent permission", async function () {
-    const { owner, outsider, recipient, token, vault } =
+    const { owner, agent, outsider, recipient, token, vault } =
       await deployConfiguredVault();
 
     await vault.connect(owner).revokeAgent();
     await expect(
+      vault.connect(agent).withdrawToken(token.target, recipient.address, 5n),
+    ).to.be.revertedWithCustomError(vault, "UnauthorizedOwner");
+    await expect(
       vault.connect(outsider).withdrawToken(token.target, recipient.address, 5n),
     ).to.be.revertedWithCustomError(vault, "UnauthorizedOwner");
+    await expect(
+      vault.withdrawToken(ethers.ZeroAddress, recipient.address, 5n),
+    ).to.be.revertedWithCustomError(vault, "InvalidAmount");
+    await expect(
+      vault.withdrawToken(token.target, ethers.ZeroAddress, 5n),
+    ).to.be.revertedWithCustomError(vault, "InvalidAmount");
+    await expect(
+      vault.withdrawToken(token.target, recipient.address, 0n),
+    ).to.be.revertedWithCustomError(vault, "InvalidAmount");
     await expect(vault.withdrawToken(token.target, recipient.address, 5n))
       .to.emit(vault, "OwnerWithdrawal")
       .withArgs(token.target, recipient.address, 5n);
@@ -316,7 +336,7 @@ describe("AgentGuardExecutionVault", function () {
     await expect(
       vault
         .connect(agent)
-        .transferToken(token.target, recipient.address, 1n),
+        .transferToken(token.target, recipient.address, 1n, 1n),
     ).to.be.revertedWithCustomError(vault, "PermissionInactive");
   });
 
@@ -324,7 +344,7 @@ describe("AgentGuardExecutionVault", function () {
     const { agent, outsider, recipient, token, vault } =
       await deployConfiguredVault();
 
-    await vault.connect(agent).transferToken(token.target, recipient.address, 70n);
+    await vault.connect(agent).transferToken(token.target, recipient.address, 70n, 1n);
     await vault.revokeAgent();
     await vault.authorizeAgent(outsider.address);
 
@@ -332,8 +352,77 @@ describe("AgentGuardExecutionVault", function () {
     expect(await vault.spendingUsed(token.target)).to.equal(0n);
     await vault
       .connect(outsider)
-      .transferToken(token.target, recipient.address, 100n);
+      .transferToken(token.target, recipient.address, 100n, 2n);
     expect(await vault.spendingUsed(token.target)).to.equal(100n);
+  });
+
+  it("rejects a pending transfer from an earlier session after same-agent reauthorization", async function () {
+    const { agent, recipient, token, vault } =
+      await deployConfiguredVault();
+
+    await vault.revokeAgent();
+    await vault.authorizeAgent(agent.address);
+
+    await expect(
+      vault
+        .connect(agent)
+        .transferToken(token.target, recipient.address, 25n, 1n),
+    )
+      .to.be.revertedWithCustomError(vault, "SessionIdMismatch")
+      .withArgs(1n, 2n);
+    expect(await token.balanceOf(recipient.address)).to.equal(0n);
+    expect(await vault.spendingUsed(token.target)).to.equal(0n);
+
+    await vault
+      .connect(agent)
+      .transferToken(token.target, recipient.address, 25n, 2n);
+    expect(await token.balanceOf(recipient.address)).to.equal(25n);
+    expect(await vault.spendingUsed(token.target)).to.equal(25n);
+  });
+
+  it("blocks reentrant agent transfers and preserves the outer transfer accounting", async function () {
+    const [owner, agent, recipient] = await ethers.getSigners();
+    const token = await ethers.deployContract("ReentrantERC20");
+    const vault = await ethers.deployContract("AgentGuardExecutionVault", [
+      owner.address,
+    ]);
+    const latestBlock = await ethers.provider.getBlock("latest");
+    const expiration = BigInt(latestBlock.timestamp + 3600);
+
+    await vault.configureTokenSpendingLimit(token.target, 100n);
+    await vault.configureSessionExpiration(expiration);
+    await vault.setTokenAllowed(token.target, true);
+    await vault.authorizeAgent(agent.address);
+    await token.mint(vault.target, 100n);
+    await token.configureReentry(vault.target, recipient.address);
+
+    await vault
+      .connect(agent)
+      .transferToken(token.target, recipient.address, 10n, 1n);
+
+    expect(await token.reentryAttempted()).to.equal(true);
+    expect(await token.reentryError()).to.equal(
+      ethers.id("ReentrancyGuardReentrantCall()").slice(0, 10),
+    );
+    expect(await token.balanceOf(recipient.address)).to.equal(10n);
+    expect(await vault.spendingUsed(token.target)).to.equal(10n);
+  });
+
+  it("rejects false-returning ERC-20 transfers without reporting success", async function () {
+    const [owner, recipient] = await ethers.getSigners();
+    const token = await ethers.deployContract("FalseReturnERC20");
+    const vault = await ethers.deployContract("AgentGuardExecutionVault", [
+      owner.address,
+    ]);
+    await token.mint(vault.target, 10n);
+
+    await expect(
+      vault.withdrawToken(token.target, recipient.address, 5n),
+    )
+      .to.be.revertedWithCustomError(vault, "SafeERC20FailedOperation")
+      .withArgs(token.target);
+    expect(await token.balanceOf(vault.target)).to.equal(10n);
+    expect(await token.balanceOf(recipient.address)).to.equal(0n);
   });
 
   it("rejects a constructor with a zero owner", async function () {
