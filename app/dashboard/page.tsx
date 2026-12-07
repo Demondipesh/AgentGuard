@@ -18,6 +18,8 @@ import { ExecutionVaultCard } from "@/components/execution-vault-card";
 import { ExecutionVaultAgentPanel } from "@/components/execution-vault-agent-panel";
 import { ExecutionVaultSessionManager } from "@/components/execution-vault-session-manager";
 import { ExecutionVaultTokenManager } from "@/components/execution-vault-token-manager";
+import { AgentGuardV2StatusPanel } from "@/components/agentguard-v2-status-panel";
+import { AgentGuardV2PermissionManagement } from "@/components/agentguard-v2-permission-management";
 import { SecurityOverviewCard } from "@/components/security-overview-card";
 
 
@@ -115,7 +117,13 @@ export default function DashboardPage() {
             <li><Link href="/dashboard#vault-agent-panel"><span>04</span>Review a transfer</Link></li>
           </ol>
           <p className="dashboard-start-note">
-            Owner and agent vault actions require a configured BNB Smart Chain Testnet vault and the appropriate owner or agent wallet. Permission profiles are local demos, not on-chain controls.
+            On BNB Smart Chain Testnet (97), the owner wallet configures tokens,
+            limits, and the authorized agent. Owner permissions alone do not
+            authorize transfers: the connected wallet must match the on-chain
+            authorized agent (including if the owner wallet was separately
+            authorized as that agent). Agent ID identity checks run independently
+            on BNB Smart Chain Mainnet (56) and are not enforced by the Testnet
+            vault. Local permission profiles are demos, not on-chain controls.
           </p>
         </section>
 
@@ -135,6 +143,8 @@ export default function DashboardPage() {
           </div>
           <ActivityEmptyState />
         </div>
+        <AgentGuardV2StatusPanel />
+        <AgentGuardV2PermissionManagement />
         <p className="dashboard-disclaimer">
           Agent ID ownership, when verified, establishes identity only—it is not a measure of trust or reputation.
         </p>

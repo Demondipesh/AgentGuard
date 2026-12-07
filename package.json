@@ -6,7 +6,7 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "test": "tsx --test tests/policy-engine.test.ts tests/vault-token-amount.test.ts tests/vault-token-management.test.ts tests/vault-session-management.test.ts tests/vault-agent-execution.test.ts tests/vault-deployment-verification.test.ts",
+    "test": "tsx --test tests/policy-engine.test.ts tests/vault-token-amount.test.ts tests/vault-token-management.test.ts tests/vault-session-management.test.ts tests/vault-v2-configuration.test.ts tests/vault-v2-read.test.ts tests/agentguard-v2-status-panel.test.tsx tests/agentguard-v2-permission-management.test.tsx tests/agentguard-v2-session-history.test.ts tests/vault-agent-execution.test.ts tests/vault-deployment-verification.test.ts",
     "test:contracts": "hardhat test",
     "preflight:bsc-testnet": "node scripts/preflight-bsc-testnet.cjs",
     "deploy:bsc-testnet": "hardhat run scripts/deploy-bsc-testnet.cjs --network bscTestnet",

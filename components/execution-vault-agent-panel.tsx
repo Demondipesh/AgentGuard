@@ -54,6 +54,7 @@ import {
   type VaultAgentTransferPreview,
   type VaultAgentWalletIdentity,
 } from "@/lib/vault-agent-execution";
+import { getVaultSessionStatus } from "@/lib/vault-session-management";
 
 const erc20DecimalsAbi = parseAbi([
   "function decimals() view returns (uint8)",
@@ -388,6 +389,36 @@ export function ExecutionVaultAgentPanel() {
     vault.permissionExpiresAt !== undefined &&
     vault.sessionId !== undefined &&
     vault.blockTimestamp !== undefined;
+  const sessionStatus = getVaultSessionStatus({
+    authorizedAgent: vault.authorizedAgent,
+    permissionActive: vault.permissionActive,
+    permissionExpiresAt: vault.permissionExpiresAt,
+    onChainTimestamp: vault.blockTimestamp,
+  });
+  const vaultReadUnavailableLabel =
+    vault.status === "not-configured"
+      ? "Not configured"
+      : vault.status === "unsupported-network"
+        ? "Unavailable — switch to BNB Testnet"
+        : vault.status === "disconnected"
+          ? "Connect wallet to read"
+          : vault.status === "checking"
+            ? "Reading on-chain state"
+            : "Unavailable";
+  const sessionStatusLabel =
+    sessionStatus === "active"
+      ? "Active"
+      : sessionStatus === "expired"
+        ? "Expired — permission flag remains active"
+        : sessionStatus === "revoked"
+          ? "Revoked"
+          : sessionStatus === "not-authorized"
+            ? "No agent authorized"
+            : vaultReadUnavailableLabel;
+  const isOwnerWallet =
+    Boolean(connectedAddress) &&
+    Boolean(vault.owner) &&
+    connectedAddress?.toLowerCase() === vault.owner?.toLowerCase();
 
   function connectAgentWallet() {
     if (!injectedConnector) {
@@ -1023,7 +1054,7 @@ export function ExecutionVaultAgentPanel() {
     connectedAddress ?? (isConnected ? "Address unavailable" : "Not connected");
   const accountRestriction =
     !vault.address
-      ? "The Execution Vault is not deployed/configured; agent execution is unavailable."
+      ? "No Testnet vault address is configured; agent execution is unavailable."
       : !isConnected
         ? "Connect the agent's injected wallet to inspect on-chain permission state."
         : chainId !== AGENT_GUARD_VAULT_CHAIN_ID
@@ -1031,7 +1062,9 @@ export function ExecutionVaultAgentPanel() {
           : !sessionStateReady
             ? "Reading the current authorized agent and session state from the vault."
             : !isAuthorizedWallet
-              ? "Connected wallet does not match the vault's on-chain authorized agent. Use the existing wallet controls to select the authorized account; the app uses one connected account across panels."
+              ? isOwnerWallet
+                ? "Owner permissions alone do not authorize transfers. This wallet is not the currently authorized agent; select that agent wallet. One connected account is shared across dashboard panels."
+                : "Connected wallet does not match the vault's on-chain authorized agent. Select the authorized agent wallet; one connected account is shared across dashboard panels."
               : undefined;
   const transferDisabled =
     !vault.address ||
@@ -1075,14 +1108,18 @@ export function ExecutionVaultAgentPanel() {
           </div>
         </div>
         <span className="execution-vault-tag">
-          {vault.address ? "ON-CHAIN / AGENT ONLY" : "NOT DEPLOYED"}
+          {vault.address
+            ? "TESTNET / AGENT ONLY"
+            : "TESTNET / ADDRESS NOT CONFIGURED"}
         </span>
       </div>
 
       <p className="card-description">
         This panel can request only the vault&apos;s ERC-20 transfer function.
         Owner configuration remains in the separate management panel; demo
-        permission profiles are not used for on-chain execution.
+        permission profiles are not used for on-chain execution. The owner
+        authorizes an agent wallet; Agent ID verification on Mainnet does not
+        grant permission or replace the Testnet vault&apos;s wallet checks.
       </p>
 
       <div className="vault-token-owner-status vault-agent-wallet-status" role="status">
@@ -1155,23 +1192,20 @@ export function ExecutionVaultAgentPanel() {
         <div>
           <span>Authorized agent (on-chain)</span>
           <strong className="vault-token-address-value">
-            {vault.authorizedAgent ?? "Unavailable"}
+            {sessionStatus === "not-authorized"
+              ? "No agent authorized"
+              : vault.authorizedAgent ?? vaultReadUnavailableLabel}
           </strong>
         </div>
         <div>
           <span>Permission state</span>
-          <strong>
-            {vault.permissionActive === undefined
-              ? "Unavailable"
-              : vault.permissionActive
-                ? "Active flag set"
-                : "Inactive / revoked"}
-          </strong>
+          <strong>{sessionStatusLabel}</strong>
         </div>
         <div>
           <span>Session expiration</span>
           <strong>
-            {vault.permissionExpiresAt?.toString() ?? "Unavailable"}
+            {vault.permissionExpiresAt?.toString() ??
+              vaultReadUnavailableLabel}
             {vault.blockTimestamp !== undefined &&
             vault.permissionExpiresAt !== undefined
               ? vault.permissionExpiresAt <= vault.blockTimestamp
@@ -1182,7 +1216,9 @@ export function ExecutionVaultAgentPanel() {
         </div>
         <div>
           <span>Current session</span>
-          <strong>{vault.sessionId?.toString() ?? "Unavailable"}</strong>
+          <strong>
+            {vault.sessionId?.toString() ?? vaultReadUnavailableLabel}
+          </strong>
         </div>
         <div>
           <span>Remaining selected-token capacity</span>
@@ -1222,6 +1258,7 @@ export function ExecutionVaultAgentPanel() {
             type="text"
             autoComplete="off"
             spellCheck={false}
+            placeholder="ERC-20 contract address"
             value={tokenAddressInput}
             disabled={fieldsDisabled}
             aria-invalid={Boolean(transferTokenAddressError)}
@@ -1233,6 +1270,10 @@ export function ExecutionVaultAgentPanel() {
               setReadError(undefined);
             }}
           />
+          <span className="permission-field-help">
+            Enter the token&apos;s ERC-20 contract address, not a wallet or vault
+            address.
+          </span>
           {transferTokenAddressError && (
             <span className="permission-field-error">
               {transferTokenAddressError}

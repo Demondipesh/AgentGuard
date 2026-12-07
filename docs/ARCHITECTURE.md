@@ -13,7 +13,7 @@ contract authorization mechanism in this version.
 | Agent ID integration | Reads `balanceOf(address)` from the Agent ID registry on BNB Smart Chain Mainnet (chain ID 56), for the connected address or an independently entered public address. |
 | Local policy engine | Evaluates browser-local profiles for token transfer, token approval, and smart-contract interaction actions. Transfer evaluation uses the profile's limit and a caller-supplied previous-spending value. |
 | Browser profile storage | Stores local demo profiles in `localStorage`, scoped by lowercased connected wallet address. It is editable client data, not trusted authorization state. |
-| `AgentGuardExecutionVault` | Solidity contract intended for BNB Smart Chain Testnet (chain ID 97). It enforces owner and agent permissions, token allowlisting, session expiry, and cumulative per-token spending limits. |
+| `AgentGuardExecutionVault` | Deployed and configured on BNB Smart Chain Testnet (chain ID 97). It enforces owner and agent permissions, token allowlisting, session expiry, and cumulative per-token spending limits. |
 | ERC-20 token | Token assets held by the vault and transferred to recipients after contract checks pass. The contract does not handle native BNB, approvals, or arbitrary calls. |
 
 The app's dashboard routes are `/dashboard`,
@@ -21,7 +21,9 @@ The app's dashboard routes are `/dashboard`,
 `/dashboard/settings`. Vault state and writes depend on
 `AGENT_GUARD_VAULT_ADDRESS` in `lib/agentguard-vault.ts`, configured to
 `0x9c683ffE210A302fd5c095a52a82Bb9d1532d420`. The vault is deployed on BNB
-Smart Chain Testnet (chain ID 97); its flows are Testnet-only.
+Smart Chain Testnet (chain ID 97); its flows are Testnet-only. See the
+[BscScan address page](https://testnet.bscscan.com/address/0x9c683ffE210A302fd5c095a52a82Bb9d1532d420)
+and [recorded deployment transaction](https://testnet.bscscan.com/tx/0x51f51476fba4c69f6deb0dc5a4e132eca50072052516dfde0863a2e9ca8463e5).
 
 ## Component and network view
 
@@ -50,6 +52,11 @@ Agent ID registry reads and vault operations are deliberately separate. The
 contract has no Agent ID registry dependency and does not verify whether an
 authorized address owns an Agent ID.
 
+Identity verification currently reads Agent ID ownership on BNB Smart Chain
+Mainnet (56). Vault permission reads and writes operate on BNB Smart Chain
+Testnet (97). A positive Mainnet ownership result is not passed to, required by,
+or enforced by the Testnet vault.
+
 ## Owner and agent roles
 
 ### Owner
@@ -76,6 +83,10 @@ required by the contract and is not bound to that address. The authorized
 address can call only the contract's ERC-20 transfer function, subject to all
 on-chain checks. The dashboard uses one connected wallet account at a time;
 the owner and agent are not connected in parallel.
+
+Owner privileges alone do not authorize a transfer. The connected address
+must match `authorizedAgent`; if the owner address is also explicitly
+authorized as the agent, that same address satisfies both roles.
 
 ## Agent ID verification flow
 
@@ -183,7 +194,7 @@ available; it is not listed in a transaction explorer.
 | Local policy engine | Evaluates local demo profiles and explicit simulator inputs. | Does not track actual spending, control wallet transactions, or enforce contract permissions. |
 | Frontend preflight | Checks chain, connected role, current vault/token reads, amount precision, session, and limit before presenting a transaction. | Is not authoritative and can become stale or be bypassed. |
 | Wallet confirmation | Requires the connected wallet to approve an explicit transaction request. | Does not guarantee the request is safe; the user must inspect the destination and arguments. |
-| Solidity vault | Enforces owner/agent authorization and transfer restrictions when deployed. | Does not verify Agent ID ownership or protect assets transferred outside the vault. |
+| Solidity vault | Enforces owner/agent authorization and transfer restrictions at the configured Testnet deployment. | Does not verify Agent ID ownership or protect assets transferred outside the vault. |
 | Activity view | Reports no activity until a source exists. | Does not provide indexed history or a complete event timeline. |
 
 ## Known limitations and deployment status

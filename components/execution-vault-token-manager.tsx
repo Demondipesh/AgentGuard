@@ -633,7 +633,9 @@ export function ExecutionVaultTokenManager() {
           </div>
         </div>
         <span className="execution-vault-tag">
-          {vault.address ? "TESTNET / OWNER ONLY" : "TESTNET / NOT DEPLOYED"}
+          {vault.address
+            ? "TESTNET / OWNER ONLY"
+            : "TESTNET / ADDRESS NOT CONFIGURED"}
         </span>
       </div>
 
@@ -668,6 +670,7 @@ export function ExecutionVaultTokenManager() {
             inputMode="text"
             autoComplete="off"
             spellCheck={false}
+            placeholder="ERC-20 contract address"
             value={tokenAddressInput}
             disabled={fieldDisabled}
             aria-invalid={Boolean(tokenAddressError)}
@@ -688,7 +691,7 @@ export function ExecutionVaultTokenManager() {
             }
           >
             {tokenAddressError ??
-              "Token metadata and vault state are read from BNB Smart Chain Testnet."}
+              "Enter the token's ERC-20 contract address, not a wallet or vault address. Reads use BNB Smart Chain Testnet."}
           </span>
         </label>
 

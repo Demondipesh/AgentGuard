@@ -30,9 +30,9 @@ const capabilities = [
   {
     icon: ScanLine,
     number: "03",
-    title: "Activity, visible",
+    title: "Activity, transparent",
     description:
-      "AgentGuard currently has no configured activity log or on-chain event indexer, so the Activity view is unavailable and remains empty until that infrastructure is configured. No transactions are inferred or fabricated.",
+      "Historical on-chain events are not indexed yet. Transaction status appears beside its control; no activity is fabricated.",
   },
 ];
 
@@ -55,14 +55,14 @@ const steps = [
     number: "03",
     title: "Set owner-controlled token limits",
     description:
-      "The vault owner controls the token allowlist and per-token limits. These controls need a configured Testnet vault.",
+      "On Testnet (97), the vault owner manages the token allowlist and per-token limits at the configured deployment.",
     href: "/dashboard#vault-token-manager",
   },
   {
     number: "04",
     title: "Authorize an agent session",
     description:
-      "The owner explicitly authorizes a separate agent wallet and expiry. Revocation and reauthorization are on-chain actions.",
+      "The owner explicitly authorizes an agent address and session expiry. Revocation and reauthorization are on-chain actions.",
     href: "/dashboard#vault-session-manager",
   },
   {
@@ -76,7 +76,7 @@ const steps = [
     number: "06",
     title: "Check the transaction result",
     description:
-      "A submitted action stays pending until its receipt is confirmed. Activity is shown only when genuine events are available.",
+      "Transaction status appears beside its control. Historical on-chain events are not indexed in Activity yet.",
     href: "/dashboard/activity",
   },
 ];
@@ -128,9 +128,9 @@ function Hero() {
           Your control.
         </h1>
         <p className="hero-description">
-          A clearer way to manage what AI agents can do across decentralized
-          applications—grounded in identity, bounded by permission, and always
-          in your hands.
+          A development dashboard for owner-controlled ERC-20 access that
+          separates identity checks from vault-enforced permissions for
+          authorized agent wallets.
         </p>
         <div className="hero-actions">
           <a className="button button-primary" href="#how-it-works">
@@ -142,7 +142,7 @@ function Hero() {
         </div>
         <div className="hero-note">
           <span className="note-dot" />
-          Frontend preview · No wallet connection or on-chain actions
+          Landing page preview · Vault actions require a Testnet wallet
         </div>
       </div>
 
@@ -218,8 +218,8 @@ function HowItWorks() {
             explicit, verifiable, and under the owner&apos;s control.
           </p>
           <span className="how-disclaimer">
-            Agent ID verification is read-only. Local profiles are demos, and
-            vault controls stay unavailable until a Testnet vault is configured.
+            Agent ID checks are read-only on Mainnet (56); vault controls use
+            Testnet (97). Local permission profiles are demos.
           </span>
         </div>
         <div className="steps-list">
@@ -262,7 +262,7 @@ function Footer() {
       <div className="footer-inner page-shell">
         <Wordmark />
         <p>Your Agent ID. Your Permissions. Your Control.</p>
-        <span className="footer-status"><span /> Frontend preview</span>
+        <span className="footer-status"><span /> Testnet development</span>
         <span className="footer-copyright">© 2026 AgentGuard</span>
       </div>
     </footer>

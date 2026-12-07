@@ -19,7 +19,9 @@ module.exports = {
     },
   },
   networks: {
-    hardhat: {},
+    hardhat: {
+      chainId: 56,
+    },
     ...createTestnetNetworks(process.env),
   },
   paths: {

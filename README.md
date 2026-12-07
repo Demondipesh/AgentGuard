@@ -11,6 +11,44 @@ defines what an authorized address may execute.
 > permission-profile demo are separate features. The contract and deployment
 > tooling are unaudited and are for development and testing only.
 
+## Product and intended users
+
+AgentGuard is a development dashboard for people building or operating
+autonomous agents that need bounded access to ERC-20 assets. It demonstrates
+separate identity information, local policy prototyping, and owner-controlled
+on-chain transfer permissions. It is not a custodial wallet, a production
+agent platform, or a security certification.
+
+- **Owner:** The vault's immutable owner address manages token allowlisting,
+  per-token spending limits, session expiry, agent authorization and
+  revocation, and ERC-20 recovery.
+- **Agent:** The currently authorized EVM address can request only the vault's
+  constrained ERC-20 transfer operation while its session is active and
+  unexpired and the token is allowed and within its limit.
+- **Agent ID:** A read-only ERC-721 ownership check on BNB Smart Chain Mainnet
+  (chain ID 56) provides identity information. It does not grant vault access.
+- **Execution Vault:** The deployed `AgentGuardExecutionVault` on BNB Smart
+  Chain Testnet (chain ID 97) independently enforces the owner/agent roles and
+  transfer rules. It does not check Mainnet Agent ID ownership.
+
+The dashboard uses one connected wallet account at a time. If the owner
+address is not also explicitly authorized as the agent, agent execution
+requires connecting the authorized agent account separately.
+
+## Project and Testnet deployment links
+
+- **Source repository:** [Demondipesh/AgentGuard](https://github.com/Demondipesh/AgentGuard)
+- **Hosted application:** No hosted demo URL is configured in this repository;
+  run the app locally using the instructions below.
+- **Network:** BNB Smart Chain Testnet, chain ID 97
+- **Vault address:** [`0x9c683ffE210A302fd5c095a52a82Bb9d1532d420`](https://testnet.bscscan.com/address/0x9c683ffE210A302fd5c095a52a82Bb9d1532d420)
+- **BscScan contract page:** [View address and contract details](https://testnet.bscscan.com/address/0x9c683ffE210A302fd5c095a52a82Bb9d1532d420#code)
+- **Recorded deployment transaction:** [View on BscScan](https://testnet.bscscan.com/tx/0x51f51476fba4c69f6deb0dc5a4e132eca50072052516dfde0863a2e9ca8463e5)
+
+The available local deployment record reports receipt status 1 on chain 97.
+The project does not automate source verification, and these links are not an
+independent security review.
+
 ## What is implemented
 
 - **Agent ID ownership verification:** A read-only ERC-721 `balanceOf` check
@@ -18,10 +56,10 @@ defines what an authorized address may execute.
 - **Independent public-address lookup:** Check a public EVM address without
   connecting that wallet or replacing the currently connected wallet.
 - **Owner-controlled token allowlisting and per-token spending limits:** The
-  vault contract and Testnet management UI support these controls. Limits are
-  denominated in each token's raw ERC-20 units, not USD, and are not aggregated
-  across tokens. These controls are unavailable until a vault is deployed and
-  its address is deliberately configured in the frontend.
+  deployed vault and Testnet management UI support these controls. The
+  frontend is configured with the deployed address; the owner wallet must be
+  connected on Testnet. Limits are denominated in each token's raw ERC-20
+  units, not USD, and are not aggregated across tokens.
 - **Agent session authorization and expiry:** The owner can set an expiry and
   authorize an agent address. Authorization and expiry are separate
   owner-confirmed transactions.
@@ -68,10 +106,11 @@ flowchart LR
 ```
 
 The browser reads Agent ID ownership from the registry on BNB Mainnet. The
-separate vault is designed for BNB Smart Chain Testnet (chain ID 97). Wallet
-connection requests no signature; a write requires an explicit wallet request
-and confirmation. Frontend preflight is a convenience check, not an
-authorization boundary. When deployed, the contract enforces its own rules.
+separate vault is deployed on BNB Smart Chain Testnet (chain ID 97) at the
+address listed above. Wallet connection requests no signature; a write
+requires an explicit wallet request and confirmation. Frontend preflight is a
+convenience check, not an authorization boundary. The deployed contract
+enforces its own rules when a transaction reaches it.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for component and transaction
 flows, roles, boundaries, and limitations.
@@ -85,7 +124,7 @@ flows, roles, boundaries, and limitations.
   OpenZeppelin `SafeERC20` and the contract uses `ReentrancyGuard`.
 - **Frontend checks:** Wallet/network checks, previews, preflight reads, and
   transaction state help prevent mistakes but can be stale or bypassed. The
-  contract is the final enforcement boundary once deployed.
+  deployed contract is the final enforcement boundary for vault transactions.
 - **Local-only data:** Permission profiles and their policy simulator are
   browser-local, editable demo data. They are separate from contract state and
   do not restrict wallet activity or authorize vault transactions.
@@ -119,10 +158,10 @@ The Solidity optimizer is enabled for 200 runs in `hardhat.config.cjs`.
 ## Local development
 
 Requirements: Node.js and npm installed. The repository does not pin a Node.js
-version.
+version. Use the supported Node.js version for the installed Next.js release.
 
 ```bash
-npm install
+npm ci
 npm run dev
 ```
 
@@ -132,8 +171,9 @@ Open [http://localhost:3000](http://localhost:3000). The dashboard is at
 
 The application uses injected EVM wallets. Connecting only exposes the public
 account and requests no signature. Agent ID verification requires BNB Smart
-Chain Mainnet. Vault controls require BNB Smart Chain Testnet and a configured
-vault address; no automatic network switching is performed.
+Chain Mainnet. Vault controls require BNB Smart Chain Testnet and the connected
+wallet to match the relevant owner or authorized-agent role. The vault address
+is configured in the frontend; no automatic network switching is performed.
 
 ## Environment configuration
 
@@ -142,7 +182,9 @@ established configuration is `AGENT_GUARD_VAULT_ADDRESS` in
 `lib/agentguard-vault.ts`, set to the deployed Testnet vault address
 `0x9c683ffE210A302fd5c095a52a82Bb9d1532d420`. The frontend chain is
 `AGENT_GUARD_VAULT_CHAIN_ID` (`97`, BNB Smart Chain Testnet). Deployment
-environment values do not configure the frontend.
+environment values do not configure the frontend. A `.env` file is not
+required to run the frontend locally; it is only used by the optional
+deployment tooling.
 
 For the optional BNB Testnet deployment tooling, copy `.env.example` to the
 project-root `.env` and set values locally:
@@ -167,6 +209,7 @@ npm test
 npm run test:contracts
 npm run lint
 npm run build
+npx tsc --noEmit
 ```
 
 `npm test` runs the application policy, token amount, token management, session

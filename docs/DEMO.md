@@ -1,122 +1,114 @@
 # AgentGuard demo script
 
 **Target length:** 4-5 minutes  
-**Current demo mode:** Local frontend and read-only Agent ID lookup, with the
-vault deployed and configured on BNB Smart Chain Testnet (chain ID 97). Vault
-interactions require a Testnet wallet and explicit wallet confirmation.
+**Current configuration:** The frontend points to the recorded
+`AgentGuardExecutionVault` deployment on BNB Smart Chain Testnet (chain ID 97).
+Agent ID ownership checks read BNB Smart Chain Mainnet (chain ID 56). No hosted
+demo URL, screenshots, or demo video are included in this repository.
 
 ## Presenter setup
 
-1. Start the app with `npm run dev` and open `/dashboard`.
-2. Use an injected wallet you control. Do not expose a seed phrase or private
-   key, and do not use a wallet holding production funds.
-3. If demonstrating connected-wallet Agent ID status, use BNB Smart Chain
-   Mainnet (chain 56). The independent address lookup reads the Mainnet registry
-   regardless of the currently connected wallet's network.
-4. Do not describe a local policy profile, contract test, or UI preview as a
-   submitted transaction.
+1. Install dependencies with `npm ci`; start the app with `npm run dev` and
+   open `http://localhost:3000/dashboard`.
+2. Use only test wallets and never expose seed phrases or private keys. Wallet
+   connection reveals the selected public address and requests no signature.
+3. Switch networks manually: use BNB Smart Chain Mainnet (56) for connected
+   wallet Agent ID verification and BNB Smart Chain Testnet (97) for vault
+   reads and controls. The app does not switch networks automatically.
+4. The dashboard uses one connected account at a time. Owner controls require
+   the on-chain owner address; transfer execution requires the address currently
+   authorized as agent. Usually this means switching to a separate agent wallet.
+   The owner address can also serve as agent only if it was explicitly
+   authorized on-chain.
+5. Token inputs start empty. Use an ERC-20 contract address on Testnet, not a
+   wallet or vault address. Do not assume a token, authorization, or successful
+   transaction that has not been verified on-chain.
 
-## Run of show: current configuration
+## Read-only run of show
 
-### 0:00-0:35 - The problem
+### 0:00-0:35 - The problem and product
 
 **Show:** Landing page.
 
 **Say:** "Autonomous agents need explicit, owner-controlled limits rather than
 unrestricted wallet access. AgentGuard separates identity from authority: an
-Agent ID can help identify an address, but identity alone should not grant
-spending power."
+Agent ID can help identify an address, while a Testnet execution vault
+independently enforces permissions for an authorized wallet."
 
-### 0:35-1:00 - Connect a wallet
+### 0:35-1:00 - Connect and explain network scope
 
-**Show:** Dashboard wallet connection.
+**Show:** Dashboard wallet status and Execution Vault card.
 
-**Do:** Connect an injected EVM wallet. Explain that connecting reveals a
-public address only; it requests no signature and does not authorize an agent.
-Because no vault is deployed, this demo connection does not establish an
-on-chain vault-owner role.
+**Do:** Connect a test wallet. Show its current network and configured vault
+address. Explain that a connected wallet is not automatically the vault owner
+or authorized agent. No signature or transaction is requested just to connect.
 
-**Say:** "The connected address is the wallet currently selected by the
-browser. The app does not switch networks or connect an owner and agent
-account in parallel."
+**Say:** "Agent ID is checked on Mainnet, while vault permissions and execution
+run on Testnet. The application uses one connected wallet account at a time."
 
 ### 1:00-1:40 - Check Agent ID identity
 
-**Show:** Agent identity card and independent address lookup.
+**Show:** Agent identity card and independent public-address lookup.
 
-**Do:** Show the connected-wallet result when available. Optionally enter a
-public address you are permitted to check in the independent lookup. Report
-the actual result, including `No Agent ID detected`, `Unsupported network`, or
-`Verification unavailable` if that is what the UI displays.
+**Do:** For the connected-wallet card, switch to BNB Smart Chain Mainnet (56)
+and report the actual status. The independent lookup accepts a public address
+and reads the Mainnet registry without connecting that address. Do not enter
+an address without permission to check it.
 
 **Say:** "This is a read-only ERC-721 balance check against the Agent ID
-registry on BNB Mainnet. A positive balance means the address held at least one
-Agent ID token at the time of the read; it does not prove trust, reputation,
-vault ownership, or authorization."
+registry on BNB Smart Chain Mainnet (56). A positive balance reports identity
+information only; the Testnet vault does not check or enforce Agent ID
+ownership."
 
-### 1:40-2:20 - Show the local permission profile
+### 1:40-2:20 - Explore the local permission profile
 
 **Show:** `/dashboard/permissions`.
 
-**Do:** If useful, create a clearly named temporary demo profile and use the
-policy simulator with an action and decimal-string transfer amounts.
+**Do:** If useful, create a temporary demo profile and run the local simulator
+using its displayed inputs. Avoid real credentials or sensitive personal data.
 
-**Say:** "These profiles are saved in this browser's local storage, scoped to
-the connected wallet. The simulator evaluates local profile settings and
-user-supplied previous spending. It does not track chain spending or control
-transactions; the profile can be edited in the browser."
+**Say:** "Profiles are editable browser-local data scoped to a wallet address.
+The simulator evaluates the profile and user-supplied previous spending. It
+does not track actual on-chain spending, control wallet transactions, or
+authorize the Testnet vault."
 
-### 2:20-3:05 - Owner token controls and session authorization
+### 2:20-3:05 - Review owner controls and session state
 
-**Show:** The Execution Vault card, token manager, and session manager on the
-dashboard.
+**Show:** The Execution Vault card, token manager, and session manager.
 
-**Do:** Point out the visible not-deployed / no-address state. Do not enter a
-real token or claim that allowlisting, limits, authorization, expiry, or
-revocation succeeded.
+**Do:** On Testnet, report the deployment and owner/session state actually
+shown. Owner controls require the configured owner wallet. Explain token
+allowlisting, per-token raw-unit limits, session expiry, authorization, and
+revocation without claiming a write occurred. Any write requires a separate
+wallet confirmation.
 
-**Say:** "The contract and UI include owner-only token allowlisting, per-token
-raw-unit spending limits, session expiry, authorization, and revocation. They
-are unavailable here because no vault is deployed or configured. Agent ID
-verification is separate: the contract authorizes an address only when its
-owner explicitly grants a session."
+**Say:** "The owner manages vault policy and explicitly authorizes an agent
+address. Agent ID ownership is not part of that authorization. Permission
+profiles on the other page are separate local demos."
 
-### 3:05-4:05 - Agent transfer review and security restrictions
+### 3:05-4:05 - Explain the agent workflow
 
-**Show:** The agent execution panel and its unavailable state. If helpful,
-show the contract source or local contract tests without implying a live
-transaction.
+**Show:** Agent execution panel and its current status.
 
-**Say:** "With a configured Testnet vault, the agent would review an ERC-20
-token, recipient, amount, and expected session ID. Fresh on-chain reads check
-the authorized address, active and unexpired session, token allowlist, and
-cumulative token-specific spending limit. The contract checks these again
-when the transfer executes. Today this panel cannot prepare that live review;
-the preflight shown in the source is not evidence that a transfer happened."
+**Do:** Explain that the connected address must match the on-chain authorized
+agent, the wallet must be on Testnet, and an ERC-20 token, recipient, and amount
+must be supplied before a transfer can be reviewed. Normally switch to the
+separately authorized agent wallet; the owner role alone does not permit agent
+execution. The contract also enforces session ID, active/non-expired session,
+allowlisting, and the token-specific spending limit.
 
-### 4:05-4:40 - Confirmation, activity, and close
+Do not submit a transaction as part of this read-only walkthrough. If a
+presenter separately chooses to demonstrate a live Testnet write, use only
+verified test assets, inspect the exact wallet prompt, and report only the
+actual transaction and receipt result. An unknown receipt must be checked
+before any retry.
 
-**Show:** The activity page and current empty state.
+### 4:05-4:40 - Activity and close
 
-**Say:** "For an enabled Testnet write, the wallet must separately confirm the
-exact action. The UI waits for a receipt, reports success, revert, or unknown
-status, and asks the presenter not to retry an unresolved submission. Agent
-transaction status appears beside its control, but this Activity page has no
-event index or local activity log and therefore remains empty. AgentGuard's
-main differentiator is the clear separation of identity, locally simulated
-policy, and independently enforced owner authorization."
+**Show:** `/dashboard/activity`.
 
-## Testnet-only extension (not available in the current configuration)
-
-Only use this extension after a Testnet deployment has been deliberately
-approved, independently checked, and explicitly configured in the frontend.
-The project currently has no such deployment or frontend address.
-
-Use only a test wallet and approved test ERC-20 tokens. On BNB Smart Chain
-Testnet, show the owner configuring a token allowlist and per-token limit,
-setting an expiry, and authorizing the agent in separate wallet-confirmed
-transactions. Connect the authorized agent account, review the live transfer
-preview, and confirm only if token, recipient, amount, and session are correct.
-Show the actual wallet and receipt result. If the receipt is unknown, check it
-before any retry. Do not invent a hash or claim success without a confirmed
-receipt. The Activity page still does not index events.
+**Say:** "This page does not yet index historical on-chain events or keep a
+local activity log, so it shows no fabricated or inferred records. Transaction
+status appears beside the relevant control. AgentGuard demonstrates three
+separate concepts: Mainnet identity lookup, local policy prototyping, and
+independent Testnet vault enforcement."

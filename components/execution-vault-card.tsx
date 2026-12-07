@@ -14,6 +14,7 @@ import {
 } from "@/lib/agentguard-vault";
 import type { VaultDeploymentVerification } from "@/lib/vault-deployment-verification";
 import { useAgentGuardVault } from "@/hooks/use-agentguard-vault";
+import { getVaultSessionStatus } from "@/lib/vault-session-management";
 
 function shortenAddress(address: string) {
   return `${address.slice(0, 6)}…${address.slice(-4)}`;
@@ -78,6 +79,22 @@ export function ExecutionVaultCard() {
   const vault = useAgentGuardVault();
   const content = verificationContent[vault.deploymentVerification.status];
   const StatusIcon = content.icon;
+  const sessionStatus = getVaultSessionStatus({
+    authorizedAgent: vault.authorizedAgent,
+    permissionActive: vault.permissionActive,
+    permissionExpiresAt: vault.permissionExpiresAt,
+    onChainTimestamp: vault.blockTimestamp,
+  });
+  const sessionStatusLabel =
+    sessionStatus === "active"
+      ? "Active"
+      : sessionStatus === "expired"
+        ? "Expired — permission flag remains active"
+        : sessionStatus === "revoked"
+          ? "Revoked"
+          : sessionStatus === "not-authorized"
+            ? "No agent authorized"
+            : "Unavailable";
   const networkLabel =
     vault.chainId === undefined
       ? vault.isConnected
@@ -104,7 +121,7 @@ export function ExecutionVaultCard() {
         </div>
         <span className="execution-vault-tag">
           {vault.address
-            ? "DEVELOPMENT / TESTNET"
+            ? "TESTNET / ADDRESS CONFIGURED"
             : "TESTNET / ADDRESS NOT CONFIGURED"}
         </span>
       </div>
@@ -169,19 +186,17 @@ export function ExecutionVaultCard() {
           <div className="identity-detail">
             <span className="detail-label">Authorized agent</span>
             <span className="detail-value" title={vault.authorizedAgent}>
-              {vault.authorizedAgent
-                ? shortenAddress(vault.authorizedAgent)
-                : "Unavailable"}
+              {sessionStatus === "not-authorized"
+                ? "No agent authorized"
+                : vault.authorizedAgent
+                  ? shortenAddress(vault.authorizedAgent)
+                  : "Unavailable"}
             </span>
           </div>
           <div className="identity-detail">
-            <span className="detail-label">Permission active flag</span>
+            <span className="detail-label">Agent session status</span>
             <span className="detail-value">
-              {vault.permissionActive === undefined
-                ? "Unavailable"
-                : vault.permissionActive
-                  ? "Active"
-                  : "Inactive / revoked"}
+              {sessionStatusLabel}
             </span>
           </div>
           <div className="identity-detail">

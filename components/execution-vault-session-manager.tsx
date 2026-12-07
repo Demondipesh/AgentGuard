@@ -732,7 +732,9 @@ export function ExecutionVaultSessionManager() {
           </div>
         </div>
         <span className="execution-vault-tag">
-          {vault.address ? "TESTNET / OWNER ONLY" : "TESTNET / NOT DEPLOYED"}
+          {vault.address
+            ? "TESTNET / OWNER ONLY"
+            : "TESTNET / ADDRESS NOT CONFIGURED"}
         </span>
       </div>
 

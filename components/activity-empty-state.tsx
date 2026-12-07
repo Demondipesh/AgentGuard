@@ -26,12 +26,9 @@ export function ActivityEmptyState() {
         <div className="activity-empty-copy">
           <h3>No activity recorded</h3>
           <p>
-            AgentGuard does not currently keep an activity log or index
-            on-chain events. Local demo profile edits are not recorded as
-            activity, and no vault address is configured to provide vault
-            events. When vault actions are available, their pending and receipt
-            status appears beside the relevant control; this page is not a
-            transaction explorer.
+            This page does not yet index historical on-chain events or keep a
+            local activity log. No activity records are fabricated or inferred;
+            pending and receipt status appears beside the relevant control.
           </p>
         </div>
       </div>

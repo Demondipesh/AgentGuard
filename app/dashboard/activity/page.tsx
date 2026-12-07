@@ -5,7 +5,7 @@ import { DashboardShell } from "@/components/dashboard-shell";
 export const metadata: Metadata = {
   title: "Activity | AgentGuard",
   description:
-    "Review AgentGuard activity. No local activity log or on-chain event index is currently configured.",
+    "Review AgentGuard activity. Historical on-chain events are not indexed here yet.",
 };
 
 export default function ActivityPage() {

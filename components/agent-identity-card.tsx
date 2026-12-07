@@ -27,12 +27,14 @@ const statusContent = {
   },
   "unsupported-network": {
     label: "Network unsupported",
-    description: "Switch to BNB Smart Chain Mainnet to verify ownership.",
+    description:
+      "Switch to BNB Smart Chain Mainnet (56) to verify Agent ID ownership.",
     icon: AlertCircle,
   },
   checking: {
     label: "Checking ownership",
-    description: "Reading the Agent ID registry on BNB Smart Chain.",
+    description:
+      "Reading the Agent ID registry on BNB Smart Chain Mainnet (56).",
     icon: LoaderCircle,
   },
   detected: {
@@ -142,9 +144,11 @@ export function AgentIdentityCard() {
         </p>
       )}
       <p className="card-footnote">
-        Read-only ERC-721 balance check against the official Agent ID registry.
-        Ownership indicates identity only; it does not authorize vault access,
-        prove trust, or establish reputation.
+        Read-only ERC-721 balance check against the official Agent ID registry
+        on BNB Smart Chain Mainnet (56). Vault permissions and execution operate
+        separately on BNB Smart Chain Testnet (97); the Testnet vault does not
+        enforce Mainnet Agent ID ownership. Ownership indicates identity only;
+        it does not authorize vault access, prove trust, or establish reputation.
       </p>
       <div className="identity-source-links">
         <a href={AGENT_ID_DOCUMENTATION_URL} target="_blank" rel="noreferrer">
